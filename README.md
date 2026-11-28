@@ -1,15 +1,22 @@
 # Phone Memory Assistant
 
-An Android-first personal memory assistant that uses the phone you already own.
+An Android-first personal memory assistant that uses the phone you already own:
+a dictaphone for recordings you make on purpose, an all-day conversation
+companion, and a notebook you can ask about the last day or the last week.
 
-**[Cross-platform product specification](docs/product-spec.md)**: shared behavior,
-native adapter guidance and release tests for Android, iOS, macOS and Windows.
+**[Cross-platform product specification (Spec 0.5)](docs/product-spec.md)**:
+capture modes, memory layers, time-window questions, pluggable local and cloud
+intelligence, native adapter guidance, the repository layout and release tests
+for Android, iOS, macOS and Windows.
 
 **Status:** The Android test prototype is published here as source, not as a
-production release. Its speech and text models are imported separately.
-OnePlus 8T validation is pending, including battery use and recognition
-quality in Hindi, English and mixed Hinglish. Early desktop speech tests
-misrecognized Hindi and code-switched clips.
+production release. It implements notes, imports, literal search and
+Companion-style listening with overnight transcription. Dictaphone mode,
+retained audio, episodes, digests, time-window questions and cloud providers
+are specified but not built. Its speech and text models are imported
+separately. OnePlus 8T validation is pending, including battery use and
+recognition quality in Hindi, English and mixed Hinglish. Early desktop speech
+tests misrecognized Hindi and code-switched clips.
 
 ## Try the notebook
 
@@ -106,42 +113,73 @@ test data, not a signed production distribution.
 Help people recall conversations, notes and information they choose to connect,
 then turn that context into useful, source-backed insights.
 
-- Personal context stays on the device by default.
-- Cloud processing requires explicit permission.
+- **Two capture modes on one engine.** **Dictaphone** records continuously
+  when you tap Record, with bookmarks, and keeps encrypted playable audio.
+  **Companion** listens through the day after you tap Start, keeps only
+  detected speech, splits it into conversation episodes and deletes the audio
+  once transcribed, unless you choose a 24-hour to 7-day rolling buffer.
+- **Ask about a time window.** Questions such as “What did I commit to
+  yesterday?” or “Summarize the last 7 days” are answered from local transcripts,
+  Episode Cards and Daily Digests. Every claim links to the exact words, and
+  the answer says what is still waiting for transcription.
+- **Local vault, pluggable intelligence.** Capture, encrypted storage, search,
+  time filtering and citation checks always run on the device. Transcription,
+  cards, digests and answers each use an on-device model or, if you opt in, a
+  cloud provider reached with your own key or endpoint (for example Azure
+  OpenAI, Azure AI Speech, OpenAI, Gemini, Anthropic or Sarvam). A cloud
+  question carries only the snippets it needs, never the whole vault. Each
+  result shows where it ran, and **Offline Only** turns every cloud provider off.
 - Reading a connected source does not authorize sending its contents to an AI
   provider or performing an action.
 - Sending messages, changing calendar events and other external writes require
   separate approval.
-- Android comes first; iOS follows after the core experience is established.
+- Android comes first, then iOS and macOS from a shared Swift core, then Windows.
 
-The first release is **offline-complete**: transcription and AI insights must
-work locally before cloud features are introduced. Initial speech support must
-cover Hindi, English and mixed Hinglish.
+The first release is **offline-complete**: with Offline Only on, both capture
+modes, transcription, time-window search and short cited answers must work on
+the device. Cloud providers are opt-in additions, never a substitute for
+missing local capability. Initial speech support must cover Hindi, English and
+mixed Hinglish.
 
-Local-first describes the ownership and default handling of personal context.
-Optional cloud processing may be added later with explicit consent, but is not
-a fallback for missing local capability in the initial release.
+## Development sequence
 
-## Initial development sequence
+1. **Android reality check:** run the prototype on the OnePlus 8T and compare
+   local speech recognition candidates.
+2. **Android capture modes:** Dictaphone with bookmarks and playable audio;
+   Companion episodes and the rolling audio buffer.
+3. **Android recall and providers:** shared conformance fixtures, an encrypted
+   full-text, cross-script and embedding index, Episode Cards, Daily Digests,
+   time-window questions, and local and bring-your-own-key cloud providers.
+4. **Apple platforms:** a shared Swift `MemoryCore`, then macOS and iOS apps.
+5. **Windows:** a .NET / WinUI 3 app on the same fixtures.
 
-1. Local notes and selected imports, encrypted storage, search, source references
-   and deletion.
-2. Explicitly started conversation capture and an on-device transcription
-   experiment.
-3. Source-grounded recall and insight generation, with clear unavailable and
-   uncertain states.
-4. Selected read-only calendar and email connections.
-5. Explicitly authorized cloud assistance and separately approved actions.
-
-Exact model selection and supported insight complexity remain open. Evaluate
-both transcription and generation on representative phone hardware, including
+Later candidates: encrypted export and import between your own devices,
+selected read-only calendar and email connections, and separately approved
+actions. Exact model selection and supported insight complexity remain open.
+Evaluate transcription and generation on representative hardware, including
 code-switched speech. There are no measured performance or all-day recording
 guarantees.
+
+## Cross-platform development
+
+Each platform implements the [spec](docs/product-spec.md#cross-platform-repository-and-development)
+natively and runs the same JSON vectors in `spec/fixtures/`. Only `core/`,
+`app/`, `docs/` and `tools/` exist today; `spec/fixtures/`, `apple/` and
+`windows/` are planned.
+
+| Target | Develop on | Toolchain | Test on |
+| --- | --- | --- | --- |
+| Android (`core/`, `app/`) | MacBook or Windows PC | Android Studio, JDK 17, SDK 35; `./gradlew` or `gradlew.bat` | A physical phone, OnePlus 8T first |
+| iOS (`apple/MemoryCore`, `apple/PhoneMemoryiOS`) | MacBook only | Xcode; `swift test` | A physical iPhone; the Simulator is not evidence |
+| macOS (`apple/MemoryCore`, `apple/PhoneMemoryMac`) | MacBook | Xcode; `swift test` | A signed build on a Mac |
+| Windows (`windows/`) | Windows PC, or a Windows 11 on Arm VM on a MacBook for build and unit tests | Visual Studio, .NET 10 SDK, WinUI 3; `dotnet test` | Physical Windows hardware |
 
 ## Privacy and correctness requirements
 
 - Separate consent for capture, source access, cloud processing and writes.
-- No silent fallback from local processing to a remote provider.
+- No silent fallback in either direction: never from local processing to a
+  cloud provider, and never from a failed cloud request to a local answer
+  without the user's tap.
 - Protect recordings, transcripts, indexes, summaries and credentials; exclude
   sensitive data from automatic cloud backup and unintended transfers.
 - Do not place personal content in analytics, crash reports or operational logs.
@@ -164,6 +202,7 @@ access to other apps, private chats or call audio.
 ## Development data
 
 Use synthetic or explicitly consented test data. Never commit recordings,
-transcripts, credentials, signing keys, OAuth tokens or personal memory databases.
+transcripts, credentials, API keys, signing keys, OAuth tokens or personal
+memory databases.
 Keep local experiments and model assets in ignored directories. Do not copy
 private research notes or account configuration into this public repository.
