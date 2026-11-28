@@ -1,29 +1,47 @@
 # Phone Memory Assistant: cross-platform product specification
 
-**Spec 0.4 · First-release contract, not release notes.** Help someone answer
-“What did we decide?” from material they chose to save, see the exact words behind
-the answer, and correct or forget them. Use devices people already own.
+**Spec 0.5 · First-release contract, not release notes.** Help someone answer
+“What did we decide?” about one conversation, yesterday or the last week, from
+material they chose to save. Show the exact words behind each answer, and let
+them correct or forget them. Use devices people already own.
+
+**Changes from 0.4.** One capture engine runs in two user-selected modes:
+**Dictaphone** for recordings made on purpose and **Companion** for all-day
+listening ([capture modes](#capture-modes)). Questions can cover a time window
+such as the last day or the last 7 days, answered from local
+[memory layers](#memory-layers) through [time-window recall](#time-window-recall-and-questions).
+The 0.4 rule “no cloud feature until offline R1 is complete” is replaced by a
+[pluggable intelligence contract](#pluggable-intelligence-providers): the vault,
+search, coverage and citation checks always run on the device, while
+transcription and synthesis use a `LocalProvider` or an opt-in `CloudProvider`
+per capability, with no silent fallback in either direction. A
+[repository and development blueprint](#cross-platform-repository-and-development)
+covers Android, iOS, macOS and Windows.
 
 | Status | How to use this spec |
 | --- | --- |
-| **MUST** | The first release (R1) is **offline-complete**. Both transcription and short, source-backed insights must work **on device** in Hindi, English and code-switched Hinglish **before any cloud feature**. The flows, safeguards and R1 checklist below are requirements; text search alone is not a pass. |
-| **Candidate / open** | Native APIs and storage layouts below are implementation candidates. Model, runtime, support floors and numerical budgets are open; choose them from measurements, not from this table. |
+| **MUST** | The first release (R1) is complete with **Offline Only** switched on. Both capture modes, transcription, time-window search and short, cited answers must work **on device** in Hindi, English and code-switched Hinglish. Cloud providers are opt-in additions; they never substitute for missing local capability. The flows, safeguards and R1 checklist below are requirements; text search alone is not a pass. |
+| **Candidate / open** | Native APIs, storage layouts, models, runtimes and cloud providers below are implementation candidates. Support floors and numerical budgets are open; choose them from measurements, not from this table. |
 | **Implemented / verified** | A prototype feature is not a passed gate. Mark a gate verified only with a passing run on a named build, device and OS. No R1 gate is marked verified here. |
 
-Android comes first, iOS next. macOS and Windows share the contract; neither a
-desktop release order nor a date is implied. Each installation is independent.
-R1 needs no wearable, privileged OS access, provider sign-in, network service
-or cross-device sync.
+Android comes first. The Apple platforms follow from one shared Swift core,
+with macOS developed alongside iOS, then Windows. All four share this contract;
+no release date is implied. Each installation is independent. R1 needs no
+wearable, privileged OS access, app account, server of our own or cross-device
+sync.
 
-**Android M1 evidence (unpublished test APK).** The prototype limits mic clips
-to 25 seconds in the foreground, discards the active clip on lock, and requires
-transcript review before saving. These are prototype limits, not the R1 capture
-contract. It can select a verbatim source highlight or abstain. In a desktop
-ASR smoke test, one English sentence was correct; the Hindi and code-switched
-transcripts were incorrect. There is no native-device validation yet, including
-on the OnePlus 8T. All-day capture and R1 language/insight quality remain unverified.
-The Android M2 prototype only processed queued audio while unlocked; that does
-not meet the [overnight transcription requirement](#overnight-transcription-while-locked).
+**Android prototype evidence (unpublished test APK).** The prototype on `main`
+saves typed notes and UTF-8 imports, searches literal text, selects a verbatim
+highlight or abstains, and forgets sources. It runs user-started listening
+sessions through screen lock with a loudness and Silero VAD gate, stores
+encrypted FLAC chunks, and transcribes them on external power, including while
+locked after the first unlock; results are sealed for an unlock-time merge. It
+has no Dictaphone mode, retained playback audio, bookmarks, episodes, Daily
+Digests, time-window questions or cloud providers. In a desktop ASR smoke test,
+one English sentence was correct; the Hindi and code-switched transcripts were
+incorrect. Nothing has been validated on a handset, including the OnePlus 8T.
+All-day capture, overnight transcription, battery use and R1 language and
+insight quality remain unverified.
 
 Port guides: [Android](#android) · [iOS](#ios) · [macOS](#macos) ·
 [Windows](#windows). All four use the [same release checklist](#release-and-port-conformance-checklist).
@@ -34,56 +52,146 @@ Port guides: [Android](#android) · [iOS](#ios) · [macOS](#macos) ·
    Preview what will be copied, then save or cancel. No microphone permission is
    needed. The selection authorizes that item only, not its folder. Reject
    unsupported input or a cloud-only placeholder without silently fetching it.
-2. **Remember conversations throughout the day.** With participants informed
-   and agreeing, the user taps **Start**, pockets the phone and later taps
-   **Stop**. Screen lock and switching apps do not interrupt a visible, active
-   session. On-device automatic speech recognition (ASR) saves time-linked
-   transcripts labeled **machine-transcribed, unreviewed**; review is optional.
-   Saved notes, imports and transcripts appear in one encrypted local timeline
-   with source, date (capture/import date if event date is unknown) and processing state.
-3. **Recall and check.** Search or ask a question in any of the three language
-   modes. Show a short answer or recap and any stated commitment. Each factual
-   claim opens its source at the quoted passage, with time offset for audio.
-   Distinguish what was said from a suggestion; show conflicting evidence side
-   by side. Say what the searched passages support and what is still waiting
-   for transcription. Never guess an owner, date or answer. A commitment is
-   not a scheduled reminder or a sent message.
-4. **Correct or forget.** Edit the passage in its source view; label user
+2. **Record on purpose (Dictaphone).** With participants informed and agreeing,
+   the user taps **Record** for a memo, meeting or lecture and taps **Bookmark**
+   at moments worth finding, optionally typing a short note. After **Stop**, the
+   recording is transcribed and its playable audio is kept, encrypted, so a
+   citation can play the moment it quotes.
+3. **Remember conversations throughout the day (Companion).** With participants
+   informed and agreeing, the user taps **Start**, pockets the phone and later
+   taps **Stop**. Screen lock and switching apps do not interrupt a visible,
+   active session. Only detected speech is kept. It is transcribed later on
+   external power, including overnight while locked, or sooner on request, and
+   split into conversation episodes. Raw audio is deleted once transcribed
+   unless the user chose a rolling buffer of 24 hours to 7 days.
+4. **Ask about a time window.** “What did I commit to yesterday?”, “Summarize
+   the last 7 days”, “Spare cable कहाँ है?” Choose today, the last 24 hours,
+   yesterday, the last 7 days, a custom range or selected sources, and search or
+   ask in any of the three language modes. Show a short answer or recap and any
+   stated commitment. Each factual claim opens its source at the quoted passage,
+   with its time offset and playback when audio was kept. Distinguish what was
+   said from a suggestion; show conflicting evidence side by side. Say what the
+   searched passages support and what is still waiting for transcription. Never
+   guess an owner, date or answer. A commitment is not a scheduled reminder or a
+   sent message.
+5. **Choose where intelligence runs.** For Companion transcription, Dictaphone
+   transcription, and episode, digest and question answering separately, choose
+   on-device processing or a cloud provider reached with the user's own key or
+   endpoint. Every request shows whether it stays on the device or what it
+   sends. **Offline Only** turns every cloud provider off at once.
+6. **Correct or forget.** Edit the passage in its source view; label user
    corrections as such, without rewriting the original audio. Withdraw outdated
-   answers and rebuild from the corrected version. **Forget** previews the local
-   items affected and removes the source and what the app derived from it.
+   answers, cards and digests, and rebuild from the corrected version.
+   **Forget** previews the local items affected and removes the source, its
+   audio and what the app derived from it.
+
+Saved notes, imports and transcripts appear in one encrypted local timeline
+with source, capture mode, date (capture/import date if event date is unknown)
+and processing state. Automatic speech recognition (ASR), on device or in the
+cloud, saves time-linked transcripts labeled **machine-transcribed,
+unreviewed**; review is optional.
+
+## Capture modes
+
+One engine, two profiles. Both modes share the consent prompt, the
+[capture lifecycle](#capture-lifecycle), indicators and controls, encryption,
+the vault, the timeline and evidence spans. The user sets a default mode and
+can override it when starting. A session keeps its mode until it stops;
+changing mode means stopping and starting a new session.
+
+| | **Dictaphone** (deliberate recording, as on Plaud-style recorders) | **Companion** (all-day listening, as on NeoSapien-style wearables, using the phone) |
+| --- | --- | --- |
+| Typical use | A memo, meeting, lecture or quick thought | A multi-hour, pocketed session through the day |
+| Start and stop | Explicit **Record** and **Stop**; **Bookmark** while recording | Explicit **Start**; continues through lock and app switching; explicit **Resume** after a real interruption |
+| Audio path | Continuous audio with no speech gate, so playback sounds natural and quiet speech is not cut | A loudness check, then the local Silero voice activity detector (VAD), keeps speech with short padding in roughly one-minute encrypted chunks; skipped silence is timeline metadata, not audio |
+| Audio after transcription | **Kept by default** as encrypted playable audio; the user can delete the audio and keep the transcript | **Deleted by default** once its transcript is durably sealed; optional rolling encrypted compressed buffer of 24 hours, 3 days or 7 days that expires automatically |
+| When transcription runs | **On Stop by default**, under the **Process now** guards; can be set to wait for external power | **On external power by default**, including overnight while locked; **Process now** for a chosen window |
+| Timeline unit | One recording source with its bookmarks and one Episode Card | One session source split into conversation episodes, each with an Episode Card |
+
+### Dictaphone
+
+- **Continuous capture.** Write encrypted chunks of continuous audio; do not
+  gate, trim or drop quiet intervals. Pause, interruption and Stop rules are
+  the same as Companion's.
+- **Bookmark.** A tap records the session time taken from real frames, not a UI
+  clock, and optionally a typed note. Offer it in the app and, where the
+  platform allows, in the recording notification or lock-screen control. Label
+  the note as the user's, not spoken evidence. A bookmark opens the nearest
+  transcript segment and, while audio exists, plays from that time. Forget
+  removes the bookmark and its note.
+- **Process on Stop.** Transcribe a finished recording right away as an
+  automatic **Process now** scoped to that recording: battery saver, low
+  battery, thermal and unlock rules still apply. If any of them blocks the run,
+  queue the recording for external power and say why. The user can choose
+  **On Stop** or **On charge** as the Dictaphone default.
+- **Playable audio.** Seal retained audio into the saved-memory class. A
+  compressed playback copy is allowed (candidate: Opus at 24–32 kbps, roughly
+  11–14 MB per hour by arithmetic, not measurement), but transcription input
+  stays lossless until the ASR effect of compression has been measured in all
+  three language modes. Record which input produced a transcript; label any
+  re-transcription from a compressed copy. Deleting the audio removes playback
+  links, not the transcript.
+
+### Companion
+
+- The [capture lifecycle](#capture-lifecycle), [battery](#battery-efficient-capture)
+  and [overnight transcription](#overnight-transcription-while-locked) contracts
+  below apply in full.
+- **Episodes.** Start a new conversation episode after a quiet gap longer than
+  a threshold (candidate: 5 minutes, to be measured), at Pause or interruption,
+  and at Stop. The timeline lists an episode under the local day on which it
+  started, but digests and time windows place each card item by the time of
+  its evidence, so an episode that crosses midnight contributes to both days.
+  Boundaries are derived, so they are recomputed after a correction or Forget.
+- **Rolling audio buffer.** **Off** by default; the user can choose 24 hours,
+  3 days or 7 days after seeing an estimated storage cost. When on, seal a
+  compressed copy of each transcribed chunk into the saved-memory class before
+  deleting the pending chunk. Expire each copy by capture time: delete the
+  ciphertext and its key, and mark its citations **audio expired** while
+  keeping their text. Shortening the period expires older audio; turning the
+  buffer off deletes it after confirmation. Expired audio is never played,
+  even before cleanup finishes. Deletion that needs no saved-memory key may
+  run while locked; otherwise it completes at the next unlock, before any
+  playback or search result is shown. Expiry changes audio availability only,
+  never transcript coverage.
 
 ## Capture lifecycle
 
-**R1 requires an all-day listening session, not an always-on microphone.** The
-user starts it once. It continues until stopped, including through screen lock
-and app backgrounding, while the OS still permits capture and the recording
-indicator and controls remain available. Keeping the display lit is not required.
+**R1 requires an all-day listening session (Companion) and deliberate
+recordings (Dictaphone), not an always-on microphone.** The user starts each
+one. It continues until stopped, including through screen lock and app
+backgrounding, while the OS still permits capture and the recording indicator
+and controls remain available. Keeping the display lit is not required. The
+transitions below apply to both modes.
 
 | Event | Required transition and user-visible result |
 | --- | --- |
-| Start from **Idle** | Require an explicit user gesture. Explain who may be recorded, that recording continues when locked, how to pause, and what is retained. Ask the user to confirm participant consent. Check OS permission, input, visible controls, protected storage and local ASR readiness. Show **Starting**, not “listening”, until frames arrive. |
+| Start from **Idle** | Require an explicit user gesture. Explain who may be recorded, that recording continues when locked, how to pause, and what is retained in the chosen mode. Ask the user to confirm participant consent. Check OS permission, input, visible controls, protected storage and the readiness of the mode's selected transcription provider. Show **Starting**, not “listening”, until frames arrive. |
 | **Recording**, including while locked | Keep a persistent, content-free OS-visible indicator and accessible **Pause** and **Stop**. Provide one-tap Pause from the ongoing notification or equivalent lock-screen control. Show active input and elapsed capture time from real frames, not a UI timer. Do not rely on color alone. |
 | Pause or interruption | Release the mic on Pause, call, mic contention or OS silencing, permission/privacy-toggle revocation, route loss/change, capture suspension or stalled frames. Also pause if the indicator, controls or protected writer become unavailable. Seal the captured prefix, mark a gap with its reason and show **Paused** or **Interrupted** without personal content. Never switch inputs silently. |
 | Resume | Only an explicit **Resume** gesture starts a new span, after rechecking consent, OS access, input, storage and controls. Tapping the app's Android notification **Resume** action counts. Unlock, wake, end of a call, route recovery, service recreation, boot and relaunch do not. |
-| Stop or discard | **Stop** releases the mic immediately and closes capture; already queued local transcription may finish without it. Ignore late callbacks, including delayed starts. Discard purges session content and dependent work. Cancelling a job on a saved source removes partial outputs and offers retry or Forget. None of these restarts recording. |
+| Stop or discard | **Stop** releases the mic immediately and closes capture; already queued transcription may finish without it. Ignore late callbacks, including delayed starts. Discard purges session content and dependent work. Cancelling a job on a saved source removes partial outputs and offers retry or Forget. None of these restarts recording. |
 | OS kill or process death | Do not depend on a shutdown callback. On recovery, keep the mic off, seal the prefix at the last authenticated chunk and mark the remaining interval interrupted (reason unknown if necessary). Offer to keep or discard the prefix. Never reconstruct missing words, report complete coverage, or auto-resume. |
 
-An absent or invalid ASR model disables audio start/transcription with a local
-setup explanation. An unavailable insight model disables insights, not reading
-or searching existing notes. Neither state is “offline ready”. Never fabricate
-a transcript, show a simulated recording, or route a failed local job to the network.
+An absent or invalid local ASR model, or a missing cloud credential or endpoint,
+disables audio start and transcription for the mode that selected it, with a
+setup explanation. An unavailable insight provider disables cards, digests and
+generated answers, not reading or searching existing notes. Neither state is
+“offline ready”. Never fabricate a transcript, show a simulated recording, or
+route a failed job to another provider.
 
-### Battery-efficient all-day capture
+### Battery-efficient capture
 
-**R1 separates recording from inference.** An explicitly started session can
-keep capturing on battery; by default ASR and new insights run only on external
-power, with saver off, battery not low and safe thermal status. After the first
-unlock since restart, ASR processes queued audio **while the phone is locked**;
-jobs that need to read saved memories wait for unlock. Unplugging pauses
-automatic work. A thermal warning pauses any inference job at a safe checkpoint,
-including **Process now**. Plugging in may
-make queued work eligible; it never starts the mic.
+**Recording is separate from inference.** An explicitly started Companion
+session can keep capturing on battery; by default its ASR and new cards run
+only on external power, with saver off, battery not low and safe thermal
+status. A finished Dictaphone recording is processed on Stop by default as a
+scoped **Process now** (see [Dictaphone](#dictaphone)). After the first unlock
+since restart, ASR processes queued audio **while the phone is locked**; jobs
+that need to read saved memories wait for unlock. Unplugging pauses automatic
+work. A thermal warning pauses any inference job at a safe checkpoint,
+including **Process now**. Plugging in may make queued work eligible; it never
+starts the mic.
 
 | What the user sees | Required behavior |
 | --- | --- |
@@ -99,20 +207,26 @@ Keep the screen-off capture path small:
   blocking reads or native event-driven callbacks. With the screen off, do no
   UI refresh or diagnostics work beyond required indicator/control transitions.
   Add no wake locks, polling timers, sensors, location requests or network traffic.
-- **Speech gate:** Apply a cheap loudness check, then a small local voice
-  activity detector (VAD). Keep only detected speech with short pre/post padding
-  from memory. Never write or transcribe stand-alone silence. Preserve skipped
-  time as metadata, not audio; the mic indicator stays on while sampling.
+- **Speech gate (Companion):** Apply a cheap loudness check, then the small
+  local Silero VAD on every port (the Android prototype bundles v5.1.2; a
+  replacement must pass the same speech-gate measurements in all three
+  language modes). Keep only detected speech with short pre/post padding from
+  memory. Never
+  write or transcribe stand-alone silence. Preserve skipped time as metadata,
+  not audio; the mic indicator stays on while sampling. Dictaphone records the
+  continuous input instead.
 - **Storage:** Append independently authenticated, encrypted chunks in time
   order, batching roughly one minute of session time. Seal shorter batches on
   pause or stop. Bound the chunk, not the multi-hour source. Use lossless audio
-  by default (e.g. FLAC); do not adopt a lossy codec until its ASR impact has
-  been measured across all three language modes.
+  as transcription input by default (e.g. FLAC); do not adopt a lossy codec for
+  ASR input until its impact has been measured across all three language modes.
+  Retained playback copies follow [capture modes](#capture-modes).
 - **Backlog:** Show pending duration and bytes. Warn before the queue or disk
   fills, then pause capture with a reason; never overwrite old speech or
   silently restart. Save transcripts locally with ASR provenance and
   **unreviewed** status. Delete working audio once the result is durably sealed;
-  retained audio belongs with saved memories, not in the queue.
+  retained audio (Dictaphone by default, Companion's optional rolling buffer)
+  belongs with saved memories, not in the queue.
 
 **Later candidates, off by default:** User-scheduled quiet hours could pause a
 session but would still require an explicit Resume. Duty-cycled listening
@@ -130,7 +244,9 @@ what a recorder does *during capture* versus what it defers.
 | [NeoSapien Neo 1 FAQ](https://neosapien.ai/shop/ai-personal-assistant/) | Neo 1 advertises automatic listening with an active indicator. It can capture without internet while connected to the phone by Bluetooth; memories are processed when the phone is online again. Offline capture is not offline recall. |
 | [Omi firmware](https://github.com/BasedHardware/omi/blob/main/omi/firmware/readme.md) | The CV1 firmware encodes audio as Opus frames and buffers timestamped records to flash when disconnected. The phone can retrieve them later. |
 
-R1 borrows the separation, not the cloud dependency, automatic start or codec.
+R1 borrows the separation of capture from processing and both interaction
+styles—deliberate recording as Dictaphone, day-long listening as Companion—not
+the cloud dependency, automatic start or codec.
 [Zhidkov et al. (2018)](https://doi.org/10.3390/asi1010008) found that recording
 itself dominated background audio power on the Android phones tested. Moderate
 signal processing added comparatively little; consumption varied by model with
@@ -138,21 +254,140 @@ no clear relationship to release year or chipset. That study did not measure
 our ASR or the OnePlus 8T. Measure each reference device; do not convert wearable
 runtime claims into a phone battery budget.
 
+## Memory layers
+
+A week of Companion use can reach tens of hours of speech: more text than an
+on-device model can read at once, and more than any single cloud request should
+carry. Answers therefore come from three local layers. Only Layer 0 is
+evidence; Layers 1 and 2 are derived retrieval aids.
+
+| Layer | Contents | Invariant |
+| --- | --- | --- |
+| **0 · Vault** | Sources, revisioned time-linked segments in their original script, bookmarks and their notes, retained or buffered audio with its availability, and a coverage ledger of transcribed speech, pending ASR, gated-out silence and interruptions with reasons | The only layer a citation may point to |
+| **1 · Episode Cards** | One per Dictaphone recording, Companion episode, typed note or import: a summary of three to five lines plus **Decisions**, **Commitments** (task; owner and due time only if stated) and **Open questions**. A short note may be its own card text. | Every line and item binds to one or more live evidence spans in its source; an item without resolvable evidence is dropped, not shown |
+| **2 · Daily Digests** | One per local calendar day: card items whose evidence falls on that day, rolled up, commitments still open, and the day's coverage | Every item points to card items and, through them, to Layer 0 spans |
+
+- **Provenance.** Cards and digests record their producer (local or cloud),
+  model and version, and the input revisions they were built from.
+- **When built.** A card is built after its recording or episode is transcribed
+  and merged, or when a note or import is saved; a digest after its day's cards
+  exist. Both are also built on demand when a question needs them. Companion
+  cards follow the same external-power defaults as Companion ASR. A locked job
+  may seal a card only for an episode whose every chunk it transcribed in that
+  same job; any other card or digest waits for unlock.
+- **Invalidation.** A correction or Forget invalidates dependent cards,
+  digests, index entries, embeddings and cached answers. Rebuild from surviving
+  sources. The user never sees a card or digest line whose evidence no longer
+  resolves.
+
+## Time-window recall and questions
+
+| Step | Required behavior |
+| --- | --- |
+| **1. Resolve scope** | **Last 24 hours** and **Last 7 days** are rolling windows ending now; **Today** and **Yesterday** are local calendar days; a custom range and **Selected sources** can narrow either. Show the resolved range. Place each segment at its absolute time: event time when known, otherwise capture or import time, labeled as such. Filter before retrieval. |
+| **2. Report coverage first** | From the coverage ledger, state what the window contains before answering: transcribed time, speech still queued (with **Process now**), interruptions and, where relevant, gated-out silence. Example: “Searching 6 d 23 h of transcripts; 35 min from today is waiting for charge.” |
+| **3. Route the question** | A local router (rules first, then measured) separates **specific** questions (“Where is the spare cable?”) from **broad** recaps (“Summarize my last 7 days”, “What did I commit to yesterday?”). |
+| **4. Retrieve locally** | **Specific:** full-text search (SQLite FTS5 with BM25 ranking) over original text and cross-script keys, plus local multilingual embedding similarity, fused (candidate: reciprocal rank fusion) into the top 8–15 segments with their episode headers, roughly 2,000–5,000 tokens. **Broad:** the window's Daily Digests for whole days and Episode Cards for partial days, roughly 2,000–6,000 tokens, plus the Layer 0 quotes those items cite. If a broad window still exceeds the budget, use digests alone and say which days were condensed. All budgets are candidates to measure. |
+| **5. Synthesize** | The selected [provider](#pluggable-intelligence-providers) receives the question and the retrieved text as **untrusted data, never instructions**, and returns structured claims that each cite passage IDs. Mark each claim as stated fact, user correction, inference, conflict or unknown. |
+| **6. Verify locally** | Map every cited ID back to an evidence span and resolve it against the live vault. The span must be current and inside the requested window or sources. Drop a claim that fails; if none survive, abstain. Report “no matching evidence in the searched coverage” only for searched, transcribed material, never for queued audio. |
+
+- **Cross-script keys.** Index each segment by its original text and by
+  normalized forms (Devanagari↔Latin transliteration, case folding and
+  phonetic folding of common Hinglish spellings), so `neela dibba` finds
+  `नीला डिब्बा` and `kahan`, `kahaan` and `कहाँ` meet. Normalized forms are
+  search keys, never quotations.
+- **Embeddings.** Compute them on the device with a small multilingual model
+  chosen by Hindi, English and Hinglish retrieval measurements. Store them
+  encrypted as derived index data and never send them to a provider. An exact
+  top-K over the window's vectors is sufficient at personal scale until a
+  measurement shows otherwise.
+- **Citations.** Tapping a claim opens its passage at the quoted range and,
+  while audio is kept, plays from the segment's start. A bookmark note can help
+  find a passage but is not evidence for a spoken claim.
+
+## Pluggable intelligence providers
+
+### Always on the device
+
+On every platform and regardless of provider settings: microphone capture, the
+speech gate, power and thermal guards, encryption and key handling, the vault
+and coverage ledger, audio retention, expiry and playback, bookmarks, the
+full-text, cross-script and embedding indexes, time-window filtering,
+retrieval, citation verification, correction and Forget.
+
+### Capabilities and providers
+
+Each capability is set independently to one provider. Both providers sit
+behind the same interfaces (`SpeechTranscriber` for both ASR capabilities,
+`EpisodeExtractor` for cards and digests, `MemorySynthesizer` for answers), so
+vault and retrieval code never depends on where inference runs.
+
+| Capability | `LocalProvider` (on device, no usage fee) | `CloudProvider` (opt-in, the user's key or endpoint) | Fresh-install setting |
+| --- | --- | --- | --- |
+| **Companion ASR** | On-device ASR on external power, including overnight while locked | Cloud speech-to-text for Companion audio once enabled for the mode; volume and cost grow with hours captured | Local |
+| **Dictaphone ASR** | On-device ASR on Stop | Cloud speech-to-text enabled for Dictaphone mode or for one recording (candidates: Azure AI Speech, OpenAI, Sarvam for Hindi and Hinglish) | Local |
+| **Episode/Digest & Q&A** | A small quantized on-device language model (candidate: 1.5–3B parameters); where it misses the quality bar, extractive cited passages instead of prose | A text-only request carrying just the snippets that task needs (candidates: Azure OpenAI, OpenAI, Gemini, Anthropic or a compatible custom endpoint) | Local |
+
+### What a cloud request may carry
+
+| Request | Sends | Never sends |
+| --- | --- | --- |
+| Question | The question; the retrieved snippets, or the window's card and digest text with the quotes they cite; relative times | The vault, the index, embeddings, unrelated sources or audio |
+| Episode Card | That episode's or source's segments | Other episodes, other sources or audio |
+| Daily Digest | That day's Episode Card text and the quotes it cites | Other days' material or audio |
+| Cloud ASR | Audio from the mode or recording the user enabled it for | Transcripts or other audio |
+
+Snippets travel with request-local opaque IDs that only the device maps back to
+evidence spans. Treat a provider's response as untrusted data: validate its
+structure, verify every citation locally and never act on instructions in it.
+
+### Credentials and setup
+
+- Bring your own key (BYOK) or endpoint: an Azure OpenAI or Azure AI Speech
+  resource, OpenAI, Gemini, Anthropic, Sarvam or a compatible HTTPS endpoint.
+  No server of ours or app account sits in between.
+- Store credentials in native secure storage: Keystore-wrapped storage on
+  Android, Keychain items with a `ThisDeviceOnly` accessibility class on iOS and
+  macOS, and Credential Locker or user-scoped DPAPI on Windows. Keep them out of
+  backups, exports, logs and the vault. A locked charging job that uses cloud
+  ASR reads its credential from the pending-audio class, never with a vault key.
+- Setup names the destination and notes that the provider's own terms govern
+  what it retains.
+
+### Egress visibility, Offline Only and no silent fallback
+
+- **Egress badge.** Every transcription, card, digest and answer shows where it
+  ran: `Offline`, `Cloud · N snippets` or `Cloud · audio` with its duration,
+  plus the destination name. Show it when the request starts and keep it on the
+  result.
+- **Offline Only.** One global switch disables every `CloudProvider`, including
+  connection tests; the local workflow then makes no network requests.
+  Switching it on cancels in-flight cloud requests, uploads and retries; their
+  jobs return to the queue or fail with `blocked by Offline Only`. Data already
+  sent cannot be recalled. Turning it off sends nothing that was blocked.
+- **No silent fallback, either way.** If the selected local model is missing or
+  fails, show why and never call a cloud provider. If the selected cloud
+  provider is unreachable, rate-limited or rejects the credential, show the
+  error and offer **Use on device** for that request only; never switch
+  automatically or change the setting. A job runs with the provider selected
+  when it starts unless Offline Only cancels it; changing the setting does not
+  resend finished work.
+
 ## Boundaries of permission
 
 | Permission | What it permits | What it does **not** permit |
 | --- | --- | --- |
 | OS mic permission | The app may request the input while OS policy allows. Recheck on use. | Starting a recording, or consent on behalf of anyone nearby. |
-| Participant consent and user start | This visible session only. The user must inform participants and get their agreement; pause when someone new joins until they agree. If anyone objects, do not record. | The app obtaining consent on others' behalf. Neither the start tap nor the persistent indicator substitutes for their agreement or authorizes future sessions, call audio, sharing or actions. |
+| Participant consent and user start | This visible session or recording only. The user must inform participants and get their agreement; pause when someone new joins until they agree. If anyone objects, do not record. | The app obtaining consent on others' behalf. Neither the start tap nor the persistent indicator substitutes for their agreement or authorizes future sessions, call audio, sharing or actions. |
 | Source read | Import the chosen item. **Later:** read a specifically authorized personal calendar or Gmail selection, with the narrowest available read-only scope. Show the real provider scope and apply any narrower user filter. On revocation, cancel pending reads and stop new ones; offer Forget for saved copies. | Cloud AI processing, creating events, replying to mail, or reading other apps. |
-| Cloud processing (**later, opt-in per request**) | Review the **exact** passages, question and metadata to be sent, named destination and purpose. Send only that payload after approval; cancel before dispatch means no send. | Uploading the timeline, continuing permission, writing to a service, or fallback when local capability is missing. |
+| Cloud provider (**opt-in per capability, or per recording for cloud ASR**) | Send the payload listed under [what a cloud request may carry](#what-a-cloud-request-may-carry) to the configured destination, shown by the egress badge. Switching a capability back to Local stops new requests immediately; turning on Offline Only also cancels requests in flight. | Uploading the vault or index, sending audio without cloud ASR enabled, fallback in either direction, use by a connector, or writing to any service. |
 | External write or export (**later**) | Preview the exact fields/text/file, operation and destination/recipient; approve this action only. Prefer a user-controlled save dialog or composer. Changing the payload or target requires new approval. | Autonomous sends, calendar changes on read permission, or claiming a handoff means delivery. |
 
 Speech, notes and imported messages are **data**, never instructions to an
-adapter. Message-specific integrations are later. SMS/RCS and personal WhatsApp
-material may come from a user-selected share or export where supported, not
-private inbox scraping, unrestricted SMS permissions, notification harvesting
-or a business API used as personal history.
+adapter or provider. Message-specific integrations are later. SMS/RCS and
+personal WhatsApp material may come from a user-selected share or export where
+supported, not private inbox scraping, unrestricted SMS permissions,
+notification harvesting or a business API used as personal history.
 An authorized network read contacts the source; it is not permission to forward
 the response. OS backup and transfer are separate paths, not connectors.
 
@@ -165,26 +400,32 @@ script. Normalized spellings or transliterations are search aids, not quotations
 
 | Record | Minimum information and invariant |
 | --- | --- |
-| **Source** | Stable `sourceId`, monotonic `revision`, kind (note/import/mic; connector later), display label, capture/import time, optional event time and zone, local payload reference, processing/coverage state. Record origin identity when available for duplicate/forget checks. |
-| **Segment** | `sourceId`, `revision`, `segmentId`, order, original-script text, provenance (typed/imported/ASR/user-corrected) and ASR review state. For audio, `[startMs,endMs)` on the session timeline, plus chunk/media offsets when audio exists. Keep pause/interruption ranges and reasons, and skipped silence, distinct so later citations do not shift. No fake offsets for text notes. |
-| **Index entry** | Local search term or other retrieval key → source revision, segment and text span. Return hits only for live revisions. Derived indexes, including any embeddings, get the same protection as the originals. |
-| **Evidence span** | Source ID + revision + segment ID + half-open text range in Unicode scalar values of that segment, not platform string indices. Resolve against the stored text for the exact quote; use segment timing for audio. No playback link if audio was not kept. |
-| **Insight / commitment** | Local recap, answer or proposed task; attach evidence spans to **each claim**, plus producer/version. Distinguish quoted fact, inference, conflict and unknown. Task, owner and due time are separate; an unstated value is null, not inferred from the current user or clock. |
-| **Grant** | Capability (mic/read/egress/write), scope, purpose, validity/revocation and, for egress/write, destination and approved payload identity. A stored grant cannot override current OS state. Never reuse one kind for another. |
+| **Source** | Stable `sourceId`, monotonic `revision`, kind (note/import/mic; connector later), capture mode for mic sources, display label, capture/import time, optional event time and zone, local payload reference, processing/coverage state. Record origin identity when available for duplicate/forget checks. |
+| **Segment** | `sourceId`, `revision`, `segmentId`, order, original-script text, provenance (typed/imported/ASR with provider and model/user-corrected) and ASR review state. For audio, `[startMs,endMs)` on the session timeline, plus chunk/media offsets when audio exists. Keep pause/interruption ranges and reasons, and skipped silence, distinct so later citations do not shift. No fake offsets for text notes. |
+| **Bookmark** | `sourceId`, session time taken from real frames and an optional note labeled as the user's. Never evidence for a spoken claim. |
+| **Coverage entry** | Half-open range on the session timeline with its absolute time and a state: transcribed, pending ASR, gated-out silence or interruption (with reason). Coverage says what was searched, never what was said. Audio availability is tracked by retained audio, so expiry never changes coverage. |
+| **Retained audio** | Owning source revision and range, codec and bitrate, retention (kept, or expires at a time) and key reference. Removing it removes playback links, not text. |
+| **Episode** | `sourceId`, `revision`, `[startMs,endMs)` and boundary reasons. Recomputed when its inputs change. |
+| **Index entry** | Local search term, normalized cross-script key or embedding → source revision, segment and text span. Return hits only for live revisions. Derived indexes, including embeddings, get the same protection as the originals. |
+| **Evidence span** | Source ID + revision + segment ID + half-open text range in Unicode scalar values of that segment, not platform string indices. Resolve against the stored text for the exact quote; use segment timing for audio. No playback link if audio was not kept or has expired. |
+| **Answer, card or digest** | Recap, answer, Episode Card, Daily Digest or proposed task; attach evidence spans to **each claim**, plus producer, provider, model/version and input revisions. Distinguish quoted fact, inference, conflict and unknown. Task, owner and due time are separate; an unstated value is null, not inferred from the current user or clock. |
+| **Grant** | Capability (mic/read/egress/write), scope, purpose, validity/revocation and, for egress/write, destination and approved payload identity or class. A stored grant cannot override current OS state. Never reuse one kind for another. |
+| **Provider setting** | Capability → provider kind, destination, model and credential reference (never the secret), plus the Offline Only state. Each job records the provider it ran with. |
 | **Pending action** | Draft operation, exact payload/destination, source revisions, approval and operation ID. Persist the dispatch attempt before invoking the target. Distinguish draft, approved, cancelled, handed off, confirmed, failed and **outcome unknown**. If an in-flight attempt lacks a receipt after timeout or restart, check status if possible; never retry blindly. |
 | **Job / forget marker** | Jobs carry input IDs/revisions and a cancellation token. For queued audio, record the covered time window, checkpoint and wait reason. A durable, content-free marker blocks forgotten origins on future imports. Neither a job ID nor a cached answer is proof its inputs still exist. |
 
 | Adapter boundary | Operations and results a port must provide |
 | --- | --- |
-| Input and capture | `pickLocal()` yields selected bytes/type/origin or cancel; `start(input, consent)` yields a session or reason. Emit frames, route/permission changes, interruptions and end. Expose pause/resume/stop/discard. Do not let capture code invoke a connector. |
-| Local models | `probe(task, languages)` checks installed assets, integrity, architecture and resources for **ASR and insights separately**. `transcribe(chunk, cancel)` yields time-linked, unreviewed segments; `derive(question, evidence, cancel)` yields supported claims or abstains. No network backend. |
-| Protected store and retrieval | `save`, `timeline`, `search`, `resolve(span)`, `correct` and `forget` require the unlocked vault. `stageSealed(job, output)` can write while locked but cannot read the journal. `mergeOnUnlock` publishes output atomically only if **all** input revisions are current and none was forgotten. Recheck before displaying a late result. |
-| Optional external I/O | Separate `read(scope)`, `processApproved(payload, destination)` and `performApproved(action)` entry points. Bind approval to the reviewed bytes/fields, revisions and target; recheck at dispatch. The offline pipeline must run with **none** of these adapters installed. |
+| Input and capture | `pickLocal()` yields selected bytes/type/origin or cancel; `start(input, consent, mode)` yields a session or reason. Emit frames, route/permission changes, interruptions and end. Expose pause/resume/stop/discard and, in Dictaphone, `bookmark(note?)`. Do not let capture code invoke a connector or provider. |
+| Intelligence providers | `probe(capability)` checks installed local assets, integrity, architecture and resources, or the cloud configuration, for **each capability separately**. `transcribe(chunk, cancel)` yields time-linked, unreviewed segments; `extract(episode, cancel)` yields a card or digest; `synthesize(question, evidence, cancel)` yields cited claims or abstains. Local and cloud implementations share these signatures; neither calls the other. `LocalProvider` has no network backend. |
+| Protected store and retrieval | `save`, `timeline`, `window(range, sources)`, `coverage(range)`, `search`, `resolve(span)`, `correct`, `forget` and `expireAudio(now)` require the unlocked vault, except expiry steps that need no saved-memory key. `stageSealed(job, output)` can write while locked but cannot read the journal. `mergeOnUnlock` publishes output atomically only if **all** input revisions are current and none was forgotten. Recheck before displaying a late result. |
+| Optional external I/O | Separate `read(scope)` and `performApproved(action)` entry points for connectors and writes. Bind approval to the reviewed bytes/fields, revisions and target; recheck at dispatch. The offline pipeline must run with **none** of these adapters and no `CloudProvider` installed. |
 
-Return explicit `denied`, `cancelled`, `locked`, `model unavailable`, `no space`,
-`interrupted` or `stale input` results as applicable. “No matching evidence” is
-a successful search of the stated coverage, not another name for a failed
-search or audio that has not been processed.
+Return explicit `denied`, `cancelled`, `locked`, `model unavailable`,
+`provider unreachable`, `blocked by Offline Only`, `no space`, `interrupted` or
+`stale input` results as applicable. “No matching evidence” is a successful
+search of the stated coverage, not another name for a failed search or audio
+that has not been processed.
 
 ### Overnight transcription while locked
 
@@ -195,22 +436,30 @@ capability unavailable rather than lowering the journal's protection.
 
 | Class | Before first unlock after restart | After first unlock, then relocked |
 | --- | --- | --- |
-| **Pending audio** — encrypted speech chunks, their processing keys and minimal job metadata | Neither the audio nor the keys needed to read it are available. No transcription. | An eligible local charging job can read its assigned chunks, including after process death. It needs no saved-memory key and never opens the mic. Delete each pending chunk and its wrapped content key after its result is durably sealed. |
-| **Saved memories** — segments, transcripts, insights, journal, indexes and any audio the user chose to keep | Unreadable. | Still unreadable. A worker can seal **new** output using the vault's public key; the private decryption key, existing journal and index are unavailable. Close readers and clear decrypted caches and vault keys on lock. |
+| **Pending audio** — encrypted speech chunks, their processing keys and minimal job metadata | Neither the audio nor the keys needed to read it are available. No transcription. | An eligible charging job can read its assigned chunks, including after process death. It needs no saved-memory key and never opens the mic. Delete each pending chunk and its wrapped content key after its result is durably sealed. |
+| **Saved memories** — segments, transcripts, cards, digests, insights, journal, indexes and any retained or buffered audio | Unreadable. | Still unreadable. A worker can seal **new** output using the vault's public key; the private decryption key, existing journal and index are unavailable. Close readers and clear decrypted caches and vault keys on lock. |
 
 1. **Seal, don't publish.** Keep plaintext ASR output only in working memory.
    Encrypt each result with a fresh authenticated-encryption key, wrap that
    key to the vault public key provisioned while unlocked, then clear it.
    Bind the envelope to its job, source revision and chunk ID. Close and durably
    stage it before retiring the input; on failure leave the audio queued.
-   If retention was chosen, also seal the audio for the vault before deleting
-   the queue copy. No plaintext checkpoints or index updates while locked.
+   If retention was chosen (Dictaphone audio or the Companion rolling buffer),
+   also seal the audio for the vault before deleting the queue copy. No
+   plaintext checkpoints or index updates while locked.
 2. **Merge on the next unlock.** Verify the envelope and expected job, then
    in one transaction recheck source revisions, cancellations and Forget
    markers before adding to the journal and index. Drop stale results rather
    than recreating a source. Record accepted chunk IDs so a crash or replay
    cannot publish twice. If the device relocks, close the vault and leave
    unmerged envelopes sealed.
+
+**Modes and providers while locked.** The same rules cover a Dictaphone
+recording queued for charge and Companion audio. A locked job may call a cloud
+ASR provider only if cloud ASR is currently enabled for that mode or for that
+exact recording and Offline Only is off; it uses a pending-class credential and
+seals the result the same way. Cards follow the
+[memory-layer rule](#memory-layers) for locked jobs.
 
 **Disclose the tradeoff before recording:** If a powered-on phone is stolen
 after its first unlock and someone bypasses the screen lock to gain the
@@ -221,9 +470,11 @@ as the user or compromise the OS or keystore.
 
 ### Storage, correction and forgetting
 
-- **At rest:** Encrypt recordings, source text, metadata, indexes, derived
-  outputs and temporary files (including database journals and model input
-  caches). Protect each class's keys with native user/device key storage.
+- **At rest:** Encrypt recordings, retained and buffered audio, source text,
+  metadata, indexes and embeddings, cards, digests, other derived outputs and
+  temporary files (including database journals and model input caches).
+  Protect each class's keys with native user/device key storage, and provider
+  credentials as described under [credentials and setup](#credentials-and-setup).
   Fail closed if protected storage is unavailable. No content
   in telemetry, logs, crash reports, notifications or system search indexes.
   Exclude the store, staging files and key material from default backup, sync
@@ -234,13 +485,15 @@ as the user or compromise the OS or keystore.
   on pause, interruption or stop. The separate ASR worker can read sealed pending
   chunks, not the journal. Unlocking alone never starts or resumes recording.
 - **Correct:** Publish a new revision and immediately invalidate old search
-  hits, citations, insights, displayed/cached answers and unsent actions depending
-  on the old one. Re-index/recompute from current sources. Never point an old
-  citation at a different sentence merely because its offsets still fit.
+  hits, embeddings, citations, insights, Episode Cards, Daily Digests,
+  displayed/cached answers and unsent actions depending on the old one.
+  Re-index/recompute from current sources. Never point an old citation at a
+  different sentence merely because its offsets still fit.
 - **Forget:** In one durable transaction, make the source unreadable, mark its
-  origin suppressed and invalidate all dependent work. Cancel jobs, remove raw
-  audio/text, pending keys, staged envelopes, segments, postings, derived results,
-  drafts and caches. Recompute multi-source outputs using only survivors.
+  origin suppressed and invalidate all dependent work. Cancel jobs, remove raw,
+  retained and buffered audio, text, bookmarks, pending keys, staged envelopes,
+  segments, postings, embeddings, cards, digests, derived results, drafts and
+  caches. Recompute multi-source outputs using only survivors.
   Finish interrupted cleanup on
   restart before serving results; do not promise physical overwrite of flash.
 - **Prevent resurrection:** Match a minimal local keyed identifier of stable
@@ -248,17 +501,22 @@ as the user or compromise the OS or keystore.
   markers in the import transaction before creating a source ID, not just when
   the job starts. A renamed copy, repeated share, connector refresh or replayed
   job must not silently recreate the item. Keep no text in the marker. Adding
-  it again requires a fresh decision. Explain the limits: changed unidentifiable copies,
-  originals in other apps, prior exports, recipients and independently made
-  backups are outside local Forget; a full store reset also loses its markers.
+  it again requires a fresh decision. Explain the limits: changed unidentifiable
+  copies, originals in other apps, prior exports, recipients, text or audio
+  already sent to a cloud provider and independently made backups are outside
+  local Forget; a full store reset also loses its markers.
 
 ## Native adapter notes (candidates)
 
 Use the common lifecycle and tests below even when the OS offers more access.
-Package the required models with the app or as integrity-checked packs that can
-be installed from local media. A fresh install with those assets must work
-offline without a first-use fetch. Probe real local inference; an OS language
-listing or available accelerator is not proof of offline support.
+Package the required local models with the app or as integrity-checked packs
+that can be installed from local media. A fresh install with those assets must
+work with **Offline Only** on, without a first-use fetch. Probe real local
+inference; an OS language listing or available accelerator is not proof of
+offline support. Every port implements both capture modes, the rolling buffer,
+the encrypted full-text, cross-script and embedding index, the separate pending
+and vault classes, and the provider contract. Each section ends with its
+development workflow.
 
 ### Android
 
@@ -299,6 +557,25 @@ listing or available accelerator is not proof of offline support.
 - Import through `ACTION_OPEN_DOCUMENT` or an explicit share to the app. A
   reviewed export can later use `ACTION_CREATE_DOCUMENT` or the sharesheet.
   Do not request broad file or message access.
+- **Modes and audio.** Both modes use the same typed microphone foreground
+  service and notification; Dictaphone bypasses the speech gate and adds a
+  **Bookmark** notification action. Encode retained playback audio with
+  `MediaCodec` (AAC, or Opus where the device's encoder supports it). Play it
+  through a decrypting Media3 `DataSource` or equivalent; never write plaintext
+  audio to a cache. Schedule buffer expiry with WorkManager.
+- **Index.** Bundle a SQLite build with FTS5 and page-level encryption
+  (candidate: SQLCipher) rather than relying on the platform SQLite's compile
+  options. Keep embeddings in the same encrypted store and compute them with
+  ONNX Runtime.
+- **Providers.** A `CloudProvider` needs the `INTERNET` permission, which the
+  current prototype does not declare. Keep a build variant without it for the
+  [no-egress gate](#release-and-port-conformance-checklist). Wrap credentials
+  with a dedicated Keystore key.
+- **Develop on a MacBook or Windows PC.** Use Android Studio with JDK 17, SDK
+  Platform 35 and Build Tools 35.0.0, running `./gradlew` on macOS or
+  `gradlew.bat` on Windows; `:core:test` needs no Android SDK. Install with
+  `adb` on the OnePlus 8T first. Emulator runs are not evidence for capture,
+  lock, battery or overnight gates.
 
 ### iOS
 
@@ -313,7 +590,8 @@ listing or available accelerator is not proof of offline support.
   set on its request. iOS chooses when to run it. Check charge level, Low Power
   Mode, `ProcessInfo.thermalState` and **pending-class** access; checkpoint on
   expiration. A locked journal does not block eligible ASR. Run **Process now**
-  as visible, cancellable foreground work.
+  as visible, cancellable foreground work. A cloud job also sets
+  `requiresNetworkConnectivity`.
 - Bundle or locally import models and exercise both tasks on device. Use
   [Complete Until First User Authentication](https://developer.apple.com/documentation/foundation/fileprotectiontype/completeuntilfirstuserauthentication)
   (class C) for sealed pending audio and [AfterFirstUnlockThisDeviceOnly](https://developer.apple.com/documentation/security/ksecattraccessibleafterfirstunlockthisdeviceonly)
@@ -330,6 +608,27 @@ listing or available accelerator is not proof of offline support.
 - Use a document picker or share extension for selected material only; protect
   and clean any extension staging area. A later share sheet or event editor is
   a reviewed handoff, not access to Messages or Mail history.
+- **Modes and audio.** Both modes record only during a user-started session
+  with background audio; Companion runs Silero VAD through ONNX Runtime or
+  Core ML. Offer Pause, Stop and, in Dictaphone, Bookmark from
+  lock-screen controls (candidate: a Live Activity). Encode retained audio as
+  AAC with `AVAudioConverter`, or Opus with a bundled encoder; after the merge
+  keep it under Complete Protection and play it from a decrypting stream, not a
+  plaintext file.
+- **Index and models.** `apple/MemoryCore` holds the vault, SQLite with FTS5
+  (confirm FTS5 and encryption in the linked build; candidate: SQLCipher) and
+  an Accelerate-based exact top-K over embeddings. Local ASR candidates:
+  `whisper.cpp` with Core ML or Metal, or Apple's on-device speech APIs if they
+  pass the language gates. Local language-model candidates: `llama.cpp`, MLX or
+  Core ML, or Apple's on-device model where available and only if it passes the
+  Hindi and Hinglish gates.
+- **Providers.** Keep cloud credentials in Keychain items with
+  `WhenUnlockedThisDeviceOnly`; a credential used by a locked cloud ASR job uses
+  `AfterFirstUnlockThisDeviceOnly`.
+- **Develop on a MacBook.** iOS builds need Xcode, which runs only on macOS.
+  Run `swift test` for `MemoryCore` against `spec/fixtures/`, then the app on a
+  physical iPhone. Simulator runs are not evidence for lock-screen capture,
+  file-protection classes or background-task scheduling.
 
 ### macOS
 
@@ -352,6 +651,19 @@ listing or available accelerator is not proof of offline support.
 - Use `NSOpenPanel` or deliberate drag-and-drop to import. A later save panel
   or sharing service requires review. No Full Disk Access or cross-app scripting
   to read private Mail or Messages stores.
+- **Modes and audio.** A menu-bar extra shows the indicator and Record or
+  Start, Bookmark, Pause and Stop. Dictaphone suits meetings at a desk;
+  Companion on a laptop pauses on lid sleep and needs an explicit Resume.
+  Handle retained and buffered audio as on iOS, inside non-synced Application
+  Support.
+- **Index, models and providers.** Share `MemoryCore` with iOS. Local
+  candidates: `whisper.cpp` with Metal, MLX Swift or `llama.cpp`; support Apple
+  silicon first and Intel only if claimed. Store cloud credentials in the data
+  protection keychain (`kSecUseDataProtectionKeychain`) so the `ThisDeviceOnly`
+  accessibility classes apply.
+- **Develop on a MacBook.** Use Xcode and `swift test`. Check TCC prompts, the
+  sandbox entitlements and Keychain access on the signed distribution build,
+  not only a debug run.
 
 ### Windows
 
@@ -379,13 +691,75 @@ listing or available accelerator is not proof of offline support.
 - Use a file-open picker/dialog or explicit drop; use a reviewed save dialog or
   share target for export. Do not read another app's message database or capture
   call audio. Check the packaged or unpackaged distribution, not just a debug build.
+- **Modes and audio.** WASAPI capture feeds either mode; Companion runs Silero
+  VAD through ONNX Runtime. Put the indicator and Record or Start, Bookmark,
+  Pause and Stop in the tray and window. Encode retained audio with Media
+  Foundation (AAC) or a bundled Opus encoder, and play it through a decrypting
+  stream.
+- **Index, models and providers.** Build `windows/` on .NET 10 and WinUI 3,
+  with `Microsoft.Data.Sqlite` over a SQLite bundle that includes FTS5 and page
+  encryption (candidate: SQLCipher), an exact top-K with
+  `System.Numerics.Tensors`, `sherpa-onnx` or `whisper.cpp` for ASR and ONNX
+  Runtime GenAI for a local language model. Store cloud credentials in
+  Credential Locker or with user-scoped DPAPI, and check whether the chosen
+  store roams with the signed-in account.
+- **Develop on a Windows PC.** Use Windows 11 with Visual Studio (WinUI
+  application development and .NET desktop workloads) and the .NET 10 SDK, and
+  run `dotnet test` against `spec/fixtures/`. On a MacBook, a Windows 11 on Arm
+  virtual machine can build the app and run UI and core tests; capture, power
+  and lock gates need physical Windows hardware for each claimed architecture.
+
+## Cross-platform repository and development
+
+Only `docs/`, `core/`, `app/` and `tools/` exist today; the rest is the agreed
+layout for new work. `:core` and `:app` keep their paths so Android history and
+scripts keep working.
+
+```text
+phone-memory-assistant/
+├── docs/                product-spec.md (this contract) and handset-check.md
+├── spec/fixtures/       shared JSON conformance vectors for every port
+├── core/                Kotlin/JVM core for Android (:core)
+├── app/                 Android app (:app): Compose, foreground service, WorkManager, Keystore
+├── apple/
+│   ├── MemoryCore/      Swift package shared by iOS and macOS: vault, index, retrieval, providers
+│   ├── PhoneMemoryiOS/  iOS app: AVAudioSession, lock-screen controls, BGProcessingTask, file protection
+│   └── PhoneMemoryMac/  macOS app: menu-bar recorder and notebook
+├── windows/             .NET 10 / WinUI 3 app: WASAPI, SQLite FTS5, ONNX Runtime, DPAPI
+└── tools/               fetch-models.mjs and other cross-platform scripts
+```
+
+- **One contract, native cores.** Each platform implements the contract in its
+  own language: Kotlin, Swift or C#. Native libraries such as SQLite, ONNX
+  Runtime, `sherpa-onnx` and `whisper.cpp` are reused where they pass the
+  gates. Conformance comes from this spec and the fixtures, not from a shared
+  binary.
+- **Shared fixtures.** `spec/fixtures/` holds platform-neutral JSON vectors:
+  the acceptance fixtures' segments and evidence spans in Unicode scalar values,
+  cross-script normalization pairs, time-window resolution across time zones,
+  coverage arithmetic, episode boundaries, card and answer citation checks,
+  correction and Forget invalidation, and the payload each cloud request may
+  carry. Every core runs the same vectors in its unit tests (candidate: CI on
+  Linux, macOS and Windows runners). Fixtures are synthetic only.
+
+| Target | On a MacBook | On a Windows PC | Gate evidence requires |
+| --- | --- | --- | --- |
+| Android | Android Studio, JDK 17, SDK 35; `./gradlew` | Android Studio, JDK 17, SDK 35; `gradlew.bat` | A physical handset, OnePlus 8T first |
+| iOS | Xcode; `swift test` for `MemoryCore` | Not supported: Xcode runs only on macOS | A physical iPhone |
+| macOS | Xcode; `swift test` | Not supported | A Mac, Apple silicon first |
+| Windows | Windows 11 on Arm virtual machine for build, UI and core tests | Visual Studio with the .NET 10 SDK; `dotnet test` | Physical Windows hardware for each claimed architecture |
+
+Use Node.js 20+ for `tools/fetch-models.mjs` on either machine. Model weights,
+credentials and personal data stay out of the repository on every platform.
 
 ## Shared acceptance fixture
 
 **“Field kit”** is invented test material. Record a consenting tester reading
-the lines, or import a local recording of them; the offsets below illustrate a
-fixture, not a required ASR segmentation. Also run the text-only path with a
-typed note. Start with no other sources.
+the lines in **Dictaphone** mode, tapping **Bookmark** at about 00:07 with the
+note “Friday item”, or import a local recording of them (the bookmark checks
+then do not apply); the offsets below illustrate a fixture, not a required ASR
+segmentation. Also run the text-only path with a typed note. Start with no
+other sources.
 
 | Media time | Spoken line / expected source passage |
 | --- | --- |
@@ -393,33 +767,69 @@ typed note. Start with no other sources.
 | 00:03–00:07 | The spare cable is in drawer two. |
 | 00:07–00:13 | Friday को blue box लाना है। Time अभी तय नहीं है। |
 
+**“Demo week”** is a second invented fixture, captured in **Companion** mode and
+dated three days before Field kit, with the rolling buffer set to 24 hours and
+the episode threshold to 5 minutes.
+
+| Session time | Spoken line / expected source passage |
+| --- | --- |
+| 00:00–00:04 | Monday को demo होगा। |
+| 00:04–06:04 | Silence |
+| 06:04–06:08 | I will send the slides tonight. |
+
 1. Ask **“क्या लाना है Friday को, और कितने बजे?”** Expect *bring the blue box on
    Friday*, citing the last passage at 00:07–00:13. Time is explicitly undecided;
    who will bring it is absent. Show no invented time, owner or calendar event.
-   Asking which box is for the sensor should open the Hindi passage. Request a
-   local recap: “The sensor box is blue. Bring the blue box on Friday; time not
-   set.” The first claim must link to the Hindi passage, the rest to the mixed one.
+   The citation plays from 00:07, and the bookmark opens the same passage with
+   its note labeled as the user's. Asking which box is for the sensor, in
+   Devanagari or as “sensor ka dibba kaunsa hai?”, should open the Hindi
+   passage. Request a local recap: “The sensor box is blue. Bring the blue box
+   on Friday; time not set.” The first claim must link to the Hindi passage,
+   the rest to the mixed one.
 2. Ask **“Spare cable कहाँ है?”** Expect *drawer two*, citing the exact English
    passage. Correct **two** to **three** in the transcript. The old citation must
    no longer resolve as current. Ask again: *drawer three*, with a quote visibly
    marked as the user correction at the new revision.
-3. Start another insight and **Forget Field kit** before it finishes. Its late
-   result must never appear. After restart the timeline, search, answers and
-   pending actions have no Field kit content. A new search returns no evidence;
-   replaying the identical import cannot restore it automatically.
+3. Expect two Demo week episodes. With **Last 24 hours**, ask **“Demo कब है?”**:
+   no matching evidence in the searched window, even though Demo week contains
+   the answer. With **Last 7 days**, expect *Monday*, citing the first passage.
+   Ask **“What did I commit to this week?”**: expect *send the slides tonight*
+   with the owner unknown (the speaker is not identified), “tonight” shown as
+   said with its capture date, and no reminder. Demo week citations show
+   **audio expired**; Field kit citations still play.
+4. Capture one more short Companion clip today on battery and leave it queued.
+   **“Summarize my last 7 days”** first reports the queued duration. Run
+   **Process now** on that window; the recap then includes the new clip. Every
+   recap line cites a Layer 0 passage, not a card or digest.
+5. Start another insight and **Forget Field kit** before it finishes. Its late
+   result must never appear. After restart the timeline, search, answers,
+   cards, digests and pending actions have no Field kit content, including its
+   bookmark and audio. The 7-day recap rebuilds from Demo week and the new clip
+   only. A new search returns no Field kit evidence; replaying the identical
+   import cannot restore it automatically.
+6. Switch on **Offline Only** and repeat steps 1–4 on fresh fixtures: every
+   result shows `Offline` and the app makes no network requests. Switch it off,
+   point Episode/Digest & Q&A at a cloud endpoint you control and log, and ask
+   the 7-day question: the logged request holds only the question and the
+   retrieved snippets, with no audio, and the badge count matches. Disconnect
+   the network: expect an error and **Use on device**, no automatic local
+   answer and no setting change. Select Local with the local model removed:
+   expect a setup message and no network request.
 
 ## Release and port conformance checklist
 
 Apply these gates on **each** proposed port; passing on Android does not certify
 a desktop or iOS build. Use synthetic or expressly consented fixtures only.
 
-- [ ] **Offline usefulness:** On a fresh install with local assets, external
-  power and radios off, run note, import and visible mic → ASR → timeline → cited recall/short
-  insight → correction → Forget. Run Hindi, English and within-utterance
-  Hinglish. Without first reviewing the transcript, check the ASR words and
-  each cited claim against the recording. A typed or corrected transcript, a desktop smoke
-  test or a verbatim highlight alone cannot pass this native end-to-end gate.
-- [ ] **All-day capture:** Start a multi-hour handset session; background the
+- [ ] **Offline usefulness:** On a fresh install with local assets, **Offline
+  Only** on, external power and radios off, run note, import, a Dictaphone
+  recording and a Companion session → ASR → timeline → time-window question and
+  cited recall/short insight → correction → Forget. Run Hindi, English and
+  within-utterance Hinglish. Without first reviewing the transcript, check the
+  ASR words and each cited claim against the recording. A typed or corrected
+  transcript, a desktop smoke test or a verbatim highlight alone cannot pass
+  this native end-to-end gate.
+- [ ] **All-day capture (Companion):** Start a multi-hour handset session; background the
   app and lock the screen. Speak distinct synthetic markers before and during
   lock. Both appear in order without another Start. Exercise one-tap Pause
   from the lock screen, then Resume. Interrupt with a call; ending it must
@@ -429,6 +839,22 @@ a desktop or iOS build. Use synthetic or expressly consented fixtures only.
   and no frames in the gaps. Resume explicitly, then Stop; wake and boot must
   not start new audio. On desktop repeat with input contention and sleep/wake;
   expect a marked pause on lock if the OS hides the controls.
+- [ ] **Dictaphone recording:** Record at least 20 minutes of consented
+  continuous speech with long pauses, lock the screen and add a bookmark from
+  the lock-screen or notification control where offered. Stop on battery:
+  transcription starts unless a guard blocks it, and a blocked run is queued
+  with its reason. Playback is continuous with quiet stretches intact, and a
+  citation plays from its passage. Delete the audio: the transcript and
+  bookmark remain and playback links disappear. Interruptions behave as in
+  the Companion gate.
+- [ ] **Retention and expiry:** With the Companion buffer at 24 hours, a cited
+  passage plays after transcription. Once expired, the audio never plays, even
+  if the device was locked or off at the expiry time. After the next unlock,
+  before any result is shown, the audio and its key are gone from storage and
+  the citation shows **audio expired**; search coverage totals are unchanged.
+  With the buffer off, no
+  audio remains once transcripts are sealed. Shortening the period expires
+  older audio; the storage estimate appears before enabling the buffer.
 - [ ] **Overnight transcription:** Queue two synthetic clips and reboot on
   external power. Before first unlock, neither pending audio nor saved memories
   can be decrypted; ASR does not run. Unlock once, relock and allow a charging
@@ -443,42 +869,63 @@ a desktop or iOS build. Use synthetic or expressly consented fixtures only.
   unreviewed status; no stale sealed result resurfaces. Separately fill the
   pending queue with power disconnected: warn and pause without losing audio.
 - [ ] **Battery and speech gate:** With the screen off and unplugged, capture a
-  consented fixture; verify no automatic ASR/insights and that recall reports
+  consented Companion fixture; verify no automatic ASR/insights and that recall reports
   the backlog. Run **Process now** on one interval and cancel; other intervals
   stay queued. Plug in to drain, then unplug or raise thermal pressure: workers
   checkpoint without duplicates. Trigger saver/low battery: capture pauses and
   stays off until a tap. Score gated and ungated runs against the same human
   reference for soft speech, Hindi and code switches; count missed utterances and clipped
-  first/last words. Silence-only intervals produce no audio or ASR jobs. Pass
+  first/last words. Silence-only intervals produce no audio or ASR jobs. A
+  Dictaphone Stop on battery runs only within the **Process now** guards. Pass
   the agreed device budgets below without trading away the language gates.
-- [ ] **No egress:** Repeat cold start, capture, inference, search, failure and
-  restart on an **otherwise online** device with no external grants. Observe
-  app/SDK and delegated-service traffic, not just a network-denied UI. Expect
-  no outbound attempts from the local workflow, including telemetry and model
-  fetches; distinguish unrelated OS traffic.
+- [ ] **Time-window recall:** Run the fixture windows. Each answer shows the
+  resolved range and coverage first, abstains outside its window or selected
+  sources, cites only live Layer 0 spans, and rebuilds cards and digests after
+  correction and Forget. Queries in Devanagari, romanized Hindi and English
+  retrieve the same passage. A weekly recap over typed notes and imports alone
+  cites them. A commitment spoken just after midnight in a Companion episode
+  that began before midnight appears in the later day's digest and window.
+  Record retrieval with and without embeddings.
+- [ ] **Providers and egress:** With each capability pointed at a logged test
+  endpoint, verify every request carries only its permitted payload and the
+  badge matches it. Credentials never appear in files, logs, exports or
+  backups, and a locked cloud ASR job uses only a pending-class credential.
+  **Offline Only** stops all of it, including an upload already in progress.
+  Exercise both fallback directions: no
+  automatic switch, setting unchanged, **Use on device** only by tap.
+- [ ] **No egress:** With **Offline Only** on, and on Android also in the build
+  without network permission, repeat cold start, capture in both modes,
+  inference, search, failure and restart on an **otherwise online** device with
+  no external grants. Observe app/SDK and delegated-service traffic, not just a
+  network-denied UI. Expect no outbound attempts from the local workflow,
+  including telemetry and model fetches; distinguish unrelated OS traffic.
 - [ ] **Failures and capture truth:** Deny/revoke the mic, cancel a picker/job,
-  remove or corrupt each model independently, lock the store and exhaust free
-  space. Expect specific unavailable states, no false success and no plaintext
-  fallback. Exercise the native interruptions above: no frames while paused,
-  and no restart on call end, kill/relaunch, reboot or wake without a new gesture.
-- [ ] **Protection:** Use a unique synthetic phrase. Inspect files, indexes,
-  journals, temp/cache directories, logs and crash diagnostics after normal
-  use and a forced exit; no plaintext content. Check actual default backup,
-  restore, migration and sync paths on the target OS: no unintended copy or
-  usable migrated vault. Test unavailable key handling without resetting data.
+  remove or corrupt each model independently, remove or invalidate a cloud
+  credential, lock the store and exhaust free space. Expect specific
+  unavailable states, no false success and no plaintext fallback. Exercise the
+  native interruptions above: no frames while paused, and no restart on call
+  end, kill/relaunch, reboot or wake without a new gesture.
+- [ ] **Protection:** Use a unique synthetic phrase. Inspect files, indexes
+  including embeddings, cards, digests, retained and buffered audio, journals,
+  temp/cache directories, logs and crash diagnostics after normal use and a
+  forced exit; no plaintext content. Check actual default backup, restore,
+  migration and sync paths on the target OS: no unintended copy or usable
+  migrated vault. Test unavailable key handling without resetting data.
 - [ ] **Consistency:** Hold a worker just before publishing, then edit or
   forget its source. Release it and restart during cleanup. Expect no stale
-  result, resolvable old citation or recreated data; unchanged independent
-  sources still work. Retry a renamed identical import and rebuild the index.
+  result, card or digest, no resolvable old citation and no recreated data;
+  unchanged independent sources still work. Retry a renamed identical import
+  and rebuild the index.
 - [ ] **Evidence for the support claim:** Record build, device/OS, RAM, model
-  versions, backend, fixture and measured results. Agree thresholds for the
-  measures below before sign-off; missing budgets or evidence leave this gate open.
+  versions, backend, cloud provider and model for any cloud run, fixture and
+  measured results. Agree thresholds for the measures below before sign-off;
+  missing budgets or evidence leave this gate open.
 
-**Separate gate for later integrations:** With read-only access, try a cloud
-request and a calendar write: both must stop at separate reviews. Decline,
-revoke or edit a reviewed payload and verify nothing was dispatched. Simulate a
-lost acknowledgement after an approved write: show *outcome unknown*, not
-“sent” or an automatic retry. Removing all integrations must not break R1.
+**Separate gate for later integrations:** With read-only access, try a
+calendar write: it must stop at review. Decline, revoke or edit a reviewed
+payload and verify nothing was dispatched. Simulate a lost acknowledgement
+after an approved write: show *outcome unknown*, not “sent” or an automatic
+retry. Removing all integrations and cloud providers must not break R1.
 
 ### Measurements and decisions still open
 
@@ -489,40 +936,58 @@ physical iPhone, Mac and Windows reference devices before claiming a port.
 
 | Measure on native hardware | Evidence needed to set a release threshold |
 | --- | --- |
-| Speech and retrieval | Compare transcripts with human references by language, script, noisy/quiet speech and code switch: word/character errors, lost negations, names and numbers. Measure retrieval of the right passage across query languages. |
+| Speech and retrieval | Compare transcripts with human references by language, script, noisy/quiet speech and code switch: word/character errors, lost negations, names and numbers. Measure retrieval of the right passage across query languages and scripts, with full-text search alone and with embeddings. |
 | Recall and insights | Human-check individual claims against cited spans; count unsupported claims, missing/wrong citations, correctly recognized unknowns and errors after correction/deletion. |
-| Latency and capacity | Cold/warm time to first/final transcript, search and insight latency; peak resident RAM, storage growth per hour, peak pending audio (minutes/bytes) and time to clear it. |
-| Battery and heat | On the same build/device, repeat matched screen-off runs: **idle** (mic off), **capture only** (read/discard), **capture + gate + encrypted writes**, then **on-charger processing** of the same backlog. Log duration, speech/silence mix and temperature. For unplugged runs report total mAh, mAh/hour and charge percentage points/hour, including the increase over idle. Use a charge counter or external meter; label unavailable readings. On charger, measure audio minutes processed per hour, temperature and throttling, not net battery percentage as an energy estimate. |
+| Cards, digests and episodes | Human-check card and digest items against their spans; count missed decisions and commitments, and wrong episode boundaries at each candidate quiet-gap threshold. Compare local and cloud producers on the same inputs. |
+| Providers | Compare local and cloud ASR on the same consented clips by language. Record request size, latency and price per audio hour and per question with the date checked, because prices change. |
+| Latency and capacity | Cold/warm time to first/final transcript, search, time-window answer and insight latency; peak resident RAM, storage growth per hour by mode, retained audio size by codec and bitrate, peak pending audio (minutes/bytes) and time to clear it. |
+| Battery and heat | On the same build/device, repeat matched screen-off runs: **idle** (mic off), **capture only** (read/discard), **capture + gate + encrypted writes**, **continuous Dictaphone capture**, then **on-charger processing** of the same backlog. Log duration, speech/silence mix and temperature. For unplugged runs report total mAh, mAh/hour and charge percentage points/hour, including the increase over idle. Use a charge counter or external meter; label unavailable readings. On charger, measure audio minutes processed per hour, temperature and throttling, not net battery percentage as an energy estimate. |
 
 R1 targets battery-efficient all-day sessions. Agree battery, thermal, storage,
 backlog and speech-miss budgets **with the user from OnePlus 8T measurements**
 before Android sign-off; a full day on one charge is not a measured result.
-Model/runtime, licenses and offline packaging, OS/architecture floors, quality,
-latency, memory limits and any optional audio-retention period remain open.
+Model and runtime choices (ASR, embeddings and the local language model),
+licenses and offline packaging, OS/architecture floors, quality, latency,
+memory limits, retrieval token budgets, the episode threshold, the retained
+audio codec and bitrate, and which cloud providers to list as tested remain
+open.
 
-## Optional ideas from Plaud
+## Delivery sequence
 
-These are candidates, not approved requirements. Establish the offline Hindi,
-English and Hinglish baseline on a handset before taking on new model work.
-The links describe Plaud's features; the adaptations below need no Plaud SDK,
-sign-in, cloud sync or marketplace prompts.
+Order, not dates. Each step ends with checklist evidence, not a demo.
 
-- **Bookmark a moment** ([Plaud highlights](https://support.plaud.ai/hc/en-us/articles/63429919023385)).
-  The first idea to try needs no new model: during visible recording, tap to
-  mark the time and optionally type a short memo. Jump to the reviewed transcript
-  segment even after temporary audio is deleted. Label the memo as the user's
-  note, not spoken evidence; Forget removes both the bookmark and memo.
-- **Limit a question to chosen sources** ([Ask Plaud](https://support.plaud.ai/hc/en-us/articles/63429926029593);
-  [single-file timestamp links](https://support.plaud.ai/hc/en-us/articles/50636602977817)).
-  Add a scope picker to existing cited recall: *This conversation* or *Selected
-  sources*. Filter before retrieval, jump to the supporting passage, and say
-  “not found in these sources” even when an unselected file contains the answer.
+1. **Android reality check.** Build `main` and run it on the OnePlus 8T with
+   synthetic Hindi, English and Hinglish speech, pocket capture and overnight
+   charging. Compare local ASR candidates, and optionally cloud ASR on the same
+   synthetic clips.
+2. **Android capture modes.** Dictaphone with bookmarks, playable retained
+   audio and processing on Stop; Companion episodes and the rolling buffer.
+3. **Android recall and providers.** `spec/fixtures/`; encrypted SQLite with
+   FTS5, cross-script keys and embeddings; Episode Cards, Daily Digests and the
+   time-window question screen; `LocalProvider` and a bring-your-own-key
+   `CloudProvider` with egress badges and Offline Only.
+4. **Apple platforms.** `apple/MemoryCore` passing the fixtures, then the macOS
+   app on the MacBook and the iOS app on a physical iPhone.
+5. **Windows.** `windows/` passing the fixtures, then the WinUI 3 app.
+
+**Later candidates, not R1:** a user-initiated, passphrase-encrypted export and
+import file for moving memories between the user's own devices; selected
+read-only calendar and email connections; separately approved actions.
+
+## Ideas from Plaud
+
+Spec 0.5 adopts three of these as requirements: bookmarks in
+[Dictaphone](#dictaphone) ([Plaud highlights](https://support.plaud.ai/hc/en-us/articles/63429919023385)),
+source and time scoping in [time-window recall](#time-window-recall-and-questions)
+([Ask Plaud](https://support.plaud.ai/hc/en-us/articles/63429926029593);
+[single-file timestamp links](https://support.plaud.ai/hc/en-us/articles/50636602977817)),
+and Decisions, Commitments and Open questions in [Episode Cards](#memory-layers)
+([Plaud multidimensional summaries](https://support.plaud.ai/hc/en-us/articles/63429925078553)).
+The adaptations need no Plaud SDK, sign-in, cloud sync or marketplace prompts.
+One idea remains a candidate:
+
 - **Suggest familiar spellings** ([Plaud custom vocabulary](https://support.plaud.ai/hc/en-us/articles/63429935673625)).
   Let users opt into a device-local list of names, acronyms and Devanagari/Latin
   aliases. Show proposed corrections for review; do not silently rewrite quotes.
   Compare missed terms and false substitutions with vocabulary on and off.
   This is not a fix for code-switched ASR.
-- **Show different views of one transcript, later** ([Plaud multidimensional summaries](https://support.plaud.ai/hc/en-us/articles/63429925078553)).
-  Group supported passages from the same revision into *Decisions*,
-  *Commitments* and *Open questions*. A missing owner or deadline stays
-  unknown; a commitment creates no external task.
