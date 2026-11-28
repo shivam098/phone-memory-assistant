@@ -23,34 +23,71 @@ private suspend fun PowerGuard.checkPower(chargingOnly: Boolean) {
     if (!canProcess(chargingOnly)) throw PowerDeferred()
 }
 
-private suspend fun decode(input: AudioInput, engine: LocalInference.ChunkDecoder,
-                           power: PowerGuard, chargingOnly: Boolean): Segment {
-        val pcm = FlacCodec.decode(input.encoded, input.item.samples)
-        try {
-            val texts = ArrayList<String>()
-            var start = 0
-            while (start < pcm.size) {
-                power.checkPower(chargingOnly)
-                // The current candidate truncates at 30 s. Split only inside this chunk.
-                val n = minOf(SAMPLE_RATE * 20, pcm.size - start)
-                val slice = FloatArray(n) { i -> pcm[start + i] / 32768f }
-                try { texts.add(engine.decode(slice)) } finally { slice.fill(0f) }
-                start += n
-            }
-            return input.passage(texts.joinToString(" "), engine.producer)
-        } finally { pcm.fill(0) }
+private data class DecodedChunkResult(val segment: Segment, val playbackAudio: EncodedPlaybackAudio?)
+
+private suspend fun decode(
+    input: AudioInput,
+    engine: LocalInference.ChunkDecoder,
+    power: PowerGuard,
+    chargingOnly: Boolean,
+    retainPlaybackAudio: Boolean
+): DecodedChunkResult {
+    val pcm = FlacCodec.decode(input.encoded, input.item.samples)
+    var playback: EncodedPlaybackAudio? = null
+    var ok = false
+    try {
+        val texts = ArrayList<String>()
+        var start = 0
+        while (start < pcm.size) {
+            power.checkPower(chargingOnly)
+            // The current candidate truncates at 30 s. Split only inside this chunk.
+            val n = minOf(SAMPLE_RATE * 20, pcm.size - start)
+            val slice = FloatArray(n) { i -> pcm[start + i] / 32768f }
+            try { texts.add(engine.decode(slice)) } finally { slice.fill(0f) }
+            start += n
+        }
+        if (retainPlaybackAudio) {
+            power.checkPower(chargingOnly)
+            val compressed = AacPlaybackCodec.encode(pcm)
+            playback = EncodedPlaybackAudio(compressed, AacPlaybackCodec.CODEC_NAME, AacPlaybackCodec.BITRATE_BPS)
+        }
+        val segment = input.passage(
+            text = texts.joinToString(" "),
+            producer = engine.producer,
+            provenance = Provenance.LOCAL_ASR,
+            audioInput = AudioInputKind.LOSSLESS_FLAC
+        )
+        ok = true
+        return DecodedChunkResult(segment, playback)
+    } finally {
+        pcm.fill(0)
+        if (!ok) playback?.bytes?.fill(0)
+    }
 }
 
 internal suspend fun processChunk(app: MemoryApp, engine: LocalInference.ChunkDecoder, item: Queued): Boolean {
     val power = PowerGuard(app)
     power.checkPower(false)
+    val retain = app.journal.needsRetainedAudio(item.source)
     val input = app.journal.input(item.source, item.sequence) ?: return false
     input.use {
-        val seg = decode(it, engine, power, false)
-        power.checkPower(false)
-        app.journal.publish(it, seg.text, seg.producer)
-        app.changed(item.source)
-        return true
+        val decoded = decode(it, engine, power, false, retain)
+        try {
+            power.checkPower(false)
+            app.journal.publish(
+                input = it,
+                value = decoded.segment.text,
+                producer = decoded.segment.producer,
+                playbackAudio = decoded.playbackAudio,
+                provenance = decoded.segment.provenance,
+                audioInput = decoded.segment.audioInput
+            )
+            if (retain) BufferExpiryWorker.ensureScheduled(app)
+            app.changed(item.source)
+            return true
+        } finally {
+            decoded.playbackAudio?.bytes?.fill(0)
+        }
     }
 }
 
@@ -64,6 +101,7 @@ class ChargingTranscription(ctx: Context, params: WorkerParameters) : CoroutineW
             app.modelLock.withLock {
                 if (!PowerGuard(app).canProcess(true)) return@withContext Result.retry()
                 if (!app.inference.models.getValue(Model.SPEECH).installed()) return@withContext Result.success()
+                val retain = app.journal.needsRetainedAudio(id)
                 val input = app.journal.input(id, sequence)
                 if (input == null) {
                     if (app.journal.hasSealed(id, sequence)) OvernightMerge.afterSeal(app, id, sequence, false)
@@ -72,21 +110,36 @@ class ChargingTranscription(ctx: Context, params: WorkerParameters) : CoroutineW
                 val power = PowerGuard(app)
                 var sealedLocked: Boolean
                 input.use {
-                    val seg = app.inference.openSpeech(SpeechHint.AUTO).use { engine -> decode(it, engine, power, true) }
-                    power.checkPower(true)
-                    // Use only *this newly decoded chunk*, never an existing source or previous result.
-                    val fresh = Source(id, it.item.at, Origin.LISTENING, it.revision, listOf(seg))
-                    val pick = if (app.inference.models.getValue(Model.TEXT).installed()) {
-                        try {
-                            app.inference.highlight(fresh)?.let { h -> PassagePick(h.span.from, h.span.until, h.line, app.inference.highlightProducer) }
-                        } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { app.overnightNotice("no-highlight"); null }
-                        catch (_: LinkageError) { app.overnightNotice("no-highlight"); null }
-                    } else null
-                    power.checkPower(true)
-                    sealedLocked = app.isLocked
-                    app.journal.sealResult(it, seg.copy(pick = pick), app.nightKeys.envelope)
+                    val decoded = app.inference.openSpeech(app.capturePrefs.speechHint).use { engine ->
+                        decode(it, engine, power, true, retain)
+                    }
+                    try {
+                        val seg = decoded.segment
+                        power.checkPower(true)
+                        // Use only *this newly decoded chunk*, never an existing source or previous result.
+                        val fresh = Source(id, it.item.at, Origin.LISTENING, it.revision, listOf(seg))
+                        val pick = if (app.inference.models.getValue(Model.TEXT).installed()) {
+                            try {
+                                app.inference.highlight(fresh)?.let { h ->
+                                    PassagePick(h.span.from, h.span.until, h.line, app.inference.highlightProducer)
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { app.overnightNotice("no-highlight"); null }
+                            catch (_: LinkageError) { app.overnightNotice("no-highlight"); null }
+                        } else null
+                        power.checkPower(true)
+                        sealedLocked = app.isLocked
+                        app.journal.sealResult(
+                            input = it,
+                            segment = seg.copy(pick = pick),
+                            envelope = app.nightKeys.envelope,
+                            playbackAudio = decoded.playbackAudio
+                        )
+                    } finally {
+                        decoded.playbackAudio?.bytes?.fill(0)
+                    }
                 }
+                if (retain) BufferExpiryWorker.ensureScheduled(app)
                 OvernightMerge.afterSeal(app, id, sequence, sealedLocked)
             }
             Result.success()

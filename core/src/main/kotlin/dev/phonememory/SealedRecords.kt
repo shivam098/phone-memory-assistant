@@ -93,9 +93,17 @@ internal fun unseal(file: File, id: UUID, key: SecretKey): ByteArray {
 }
 
 internal fun SealedRecords.writeSegment(revision: Long, s: Segment) = write("$revision.rev") {
-    writeUTF(s.id.toString()); writeLong(s.order); writeUTF(s.provenance.name); writeUTF(s.producer)
-    writeLong(s.startMs ?: -1); writeLong(s.endMs ?: -1)
-    write(s.text.toByteArray())
+    if (s.audioInput == AudioInputKind.LOSSLESS_FLAC) {
+        writeUTF(s.id.toString()); writeLong(s.order); writeUTF(s.provenance.name); writeUTF(s.producer)
+        writeLong(s.startMs ?: -1); writeLong(s.endMs ?: -1)
+        write(s.text.toByteArray())
+    } else {
+        writeUTF("seg-v2")
+        writeUTF(s.id.toString()); writeLong(s.order); writeUTF(s.provenance.name); writeUTF(s.producer)
+        writeLong(s.startMs ?: -1); writeLong(s.endMs ?: -1)
+        writeUTF(s.audioInput.name)
+        write(s.text.toByteArray())
+    }
 }
 internal fun SealedRecords.writeBatch(revision: Long, passages: List<NightPassage>) = write("$revision.rev") {
     writeUTF("sealed-batch-v1"); writeInt(passages.size)
@@ -116,6 +124,13 @@ internal fun SealedRecords.segments(revision: Long): List<Segment> = read("$revi
             try { NightPassage.decode(this@segments.id, bytes).segment } finally { bytes.fill(0) }
         }.also { require(available() == 0) }
     }
+    if (tag == "seg-v2") {
+        val id = UUID.fromString(readUTF()); val order = readLong()
+        val kind = Provenance.valueOf(readUTF()); val producer = readUTF()
+        val start = readLong().takeIf { it >= 0 }; val end = readLong().takeIf { it >= 0 }
+        val inputKind = AudioInputKind.valueOf(readUTF())
+        return@read listOf(Segment(id, order, readBytes().toString(Charsets.UTF_8), kind, producer, start, end, audioInput = inputKind))
+    }
     val id = UUID.fromString(tag); val order = readLong()
     val kind = Provenance.valueOf(readUTF()); val producer = readUTF()
     val start = readLong().takeIf { it >= 0 }; val end = readLong().takeIf { it >= 0 }
@@ -129,13 +144,130 @@ internal fun SealedRecords.saveState(c: Coverage, name: String = "capture.state"
     }
     writeLong(c.speechSamples); writeInt(c.startBattery); writeInt(c.lastBattery)
     writeLong(c.startCharge); writeLong(c.lastCharge); writeBoolean(c.baseline)
+    writeUTF("state-v3")
+    writeUTF(c.mode.name)
+    writeUTF(c.processPolicy.name)
+    writeUTF(c.bufferPolicy.name)
+    writeInt(c.pendingBookmarks.size)
+    for (bm in c.pendingBookmarks) {
+        writeUTF(bm.id.toString())
+        writeLong(bm.sample)
+        writeLong(bm.createdAt)
+        writeUTF(bm.note)
+    }
+    writeBoolean(c.waitReason != null)
+    if (c.waitReason != null) writeUTF(c.waitReason)
 }
-internal fun SealedRecords.state(name: String = "capture.state") = read(name) {
+internal fun SealedRecords.state(name: String = "capture.state"): Coverage = read(name) {
     val phase = CapturePhase.valueOf(readUTF())
     val sample = readLong(); val time = readLong(); val seq = readLong()
     val count = readInt()
     require(count in 0..100_000)
-    Coverage(phase, sample, time, seq, List(count) {
+    val boundaries = List(count) {
         Boundary(readLong(), readLong(), EndReason.valueOf(readUTF()), readLong().takeIf { it >= 0 })
-    }, readLong(), readInt(), readInt(), readLong(), readLong(), readBoolean())
+    }
+    val speechSamples = readLong()
+    val startBattery = readInt(); val lastBattery = readInt()
+    val startCharge = readLong(); val lastCharge = readLong()
+    val baseline = readBoolean()
+    if (available() == 0) {
+        return@read Coverage(phase, sample, time, seq, boundaries, speechSamples, startBattery, lastBattery, startCharge, lastCharge, baseline)
+    }
+    val version = readUTF()
+    require(version == "state-v3") { "Unsupported capture state version" }
+    val mode = CaptureMode.valueOf(readUTF())
+    val processPolicy = DictaphoneProcessPolicy.valueOf(readUTF())
+    val bufferPolicy = RollingBufferPolicy.valueOf(readUTF())
+    val bmCount = readInt()
+    require(bmCount in 0..10_000)
+    val pendingBookmarks = List(bmCount) {
+        PendingBookmark(UUID.fromString(readUTF()), readLong(), readLong(), cleanBookmarkNote(readUTF()))
+    }
+    val waitReason = if (readBoolean()) readUTF() else null
+    Coverage(
+        phase, sample, time, seq, boundaries, speechSamples,
+        startBattery, lastBattery, startCharge, lastCharge, baseline,
+        mode, processPolicy, bufferPolicy, pendingBookmarks, waitReason
+    )
+}
+
+internal fun SealedRecords.saveBookmarks(bookmarks: List<Bookmark>) = write("bookmarks", replace = true) {
+    writeInt(bookmarks.size)
+    for (bm in bookmarks) {
+        writeUTF(bm.id.toString())
+        writeLong(bm.atMs)
+        writeLong(bm.sample)
+        writeLong(bm.createdAt)
+        writeUTF(bm.note)
+    }
+}
+
+internal fun SealedRecords.bookmarks(): List<Bookmark> {
+    if (!File(dir, "bookmarks").isFile) return emptyList()
+    return read("bookmarks") {
+        val count = readInt()
+        require(count in 0..10_000)
+        List(count) {
+            Bookmark(UUID.fromString(readUTF()), id, readLong(), readLong(), readLong(), cleanBookmarkNote(readUTF()))
+        }
+    }
+}
+
+internal fun SealedRecords.saveRetainedMeta(chunks: List<RetainedAudioChunk>) = write("retained.meta", replace = true) {
+    writeInt(chunks.size)
+    for (ch in chunks) {
+        writeLong(ch.sequence)
+        writeLong(ch.startMs)
+        writeLong(ch.endMs)
+        writeInt(ch.samples)
+        writeUTF(ch.codec)
+        writeInt(ch.bitrateBps)
+        writeLong(ch.capturedAtMs)
+        writeUTF(ch.retention.name)
+        writeLong(ch.expiresAtMs ?: -1L)
+        writeLong(ch.bytes)
+        writeUTF(ch.state.name)
+    }
+}
+
+internal fun SealedRecords.retainedMeta(): List<RetainedAudioChunk> {
+    if (!File(dir, "retained.meta").isFile) return emptyList()
+    return read("retained.meta") {
+        val count = readInt()
+        require(count in 0..100_000)
+        List(count) {
+            RetainedAudioChunk(
+                sequence = readLong(),
+                startMs = readLong(),
+                endMs = readLong(),
+                samples = readInt(),
+                codec = readUTF(),
+                bitrateBps = readInt(),
+                capturedAtMs = readLong(),
+                retention = AudioRetentionKind.valueOf(readUTF()),
+                expiresAtMs = readLong().takeIf { it >= 0 },
+                bytes = readLong(),
+                state = AudioAvailability.valueOf(readUTF())
+            )
+        }
+    }
+}
+
+internal data class ExpiryEntry(val sequence: Long, val expiresAtMs: Long)
+
+internal fun SealedRecords.saveExpirySchedule(entries: List<ExpiryEntry>) = write("expiry.schedule", replace = true) {
+    writeInt(entries.size)
+    for (e in entries) {
+        writeLong(e.sequence)
+        writeLong(e.expiresAtMs)
+    }
+}
+
+internal fun SealedRecords.expirySchedule(): List<ExpiryEntry> {
+    if (!File(dir, "expiry.schedule").isFile) return emptyList()
+    return read("expiry.schedule") {
+        val count = readInt()
+        require(count in 0..100_000)
+        List(count) { ExpiryEntry(readLong(), readLong()) }
+    }
 }

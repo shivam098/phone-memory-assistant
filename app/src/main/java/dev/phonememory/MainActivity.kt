@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
     private var showNotebook by mutableStateOf(false)
     private val screenOff = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            (application as MemoryApp).player.stop(clearNotice = true)
             showNotebook = false
             book.hideLockedNotebook()
         }
@@ -88,7 +89,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startMic(resume: UUID?, baseline: Boolean) {
+    private fun startMic(resume: UUID?, baseline: Boolean, mode: CaptureMode) {
         if (!hasWindowFocus() || getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
             !getSystemService(PowerManager::class.java).isInteractive) {
             book.notice("Unlock and tap Start or Resume from this screen.")
@@ -101,8 +102,16 @@ class MainActivity : ComponentActivity() {
         } else {
             val reason = PowerGuard(this).captureReason()
             if (reason != null) { book.notice(reason.label); return }
-            try { (application as MemoryApp).startFromTap(resume, baseline) }
-            catch (_: LocalProblem) { book.notice("Listening is already starting or active.") }
+            val app = application as MemoryApp
+            try {
+                app.startFromTap(
+                    resume = resume,
+                    baseline = baseline,
+                    mode = mode,
+                    processPolicy = app.capturePrefs.dictaphoneProcessPolicy,
+                    bufferPolicy = app.capturePrefs.rollingBufferPolicy
+                )
+            } catch (_: LocalProblem) { book.notice("A capture session is already starting or active.") }
             catch (_: RuntimeException) { book.notice("Android did not allow the microphone service to start.") }
         }
     }

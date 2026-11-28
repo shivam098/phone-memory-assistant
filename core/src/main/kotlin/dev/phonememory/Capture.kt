@@ -1,10 +1,40 @@
 package dev.phonememory
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+
 const val SAMPLE_RATE = 16_000
 const val CHUNK_SECONDS = 60
 const val MAX_ENCODED = 2_100_000
 const val QUEUE_CHUNKS = 256
 const val QUEUE_BYTES = 64L * 1024 * 1024
+
+enum class CaptureMode(val label: String) {
+    COMPANION("Companion"),
+    DICTAPHONE("Dictaphone")
+}
+
+enum class DictaphoneProcessPolicy(val label: String) {
+    ON_STOP("On Stop"),
+    ON_CHARGE("On charge")
+}
+
+enum class RollingBufferPolicy(val label: String, val durationMs: Long?, val storageEstimate: String) {
+    OFF("Off", null, "Audio deleted once its transcript is sealed."),
+    HOURS_24("24 hours", 24L * 3_600_000L, "~12.6 MB per hour of speech (~40–100 MB typical, ~300 MB continuous)"),
+    DAYS_3("3 days", 3L * 24L * 3_600_000L, "~12.6 MB per hour of speech (~120–300 MB typical, ~900 MB continuous)"),
+    DAYS_7("7 days", 7L * 24L * 3_600_000L, "~12.6 MB per hour of speech (~280–700 MB typical, ~2.1 GB continuous)")
+}
+
+data class PendingBookmark(
+    val id: UUID,
+    val sample: Long,
+    val createdAt: Long,
+    val note: String = ""
+) {
+    val atMs: Long get() = sample * 1000L / SAMPLE_RATE
+}
 
 enum class CapturePhase { ACTIVE, PAUSED, STOPPED }
 enum class EndReason(val label: String) {
@@ -18,10 +48,24 @@ enum class EndReason(val label: String) {
     GATE("Speech gate unavailable"), CODEC("Lossless audio encoding unavailable")
 }
 data class Boundary(val at: Long, val sample: Long, val reason: EndReason, val resumedAt: Long? = null)
-data class Coverage(val phase: CapturePhase, val sample: Long, val lastAt: Long, val sequence: Long,
-                    val boundaries: List<Boundary> = emptyList(), val speechSamples: Long = 0,
-                    val startBattery: Int = -1, val lastBattery: Int = -1,
-                    val startCharge: Long = -1, val lastCharge: Long = -1, val baseline: Boolean = false)
+data class Coverage(
+    val phase: CapturePhase,
+    val sample: Long,
+    val lastAt: Long,
+    val sequence: Long,
+    val boundaries: List<Boundary> = emptyList(),
+    val speechSamples: Long = 0,
+    val startBattery: Int = -1,
+    val lastBattery: Int = -1,
+    val startCharge: Long = -1,
+    val lastCharge: Long = -1,
+    val baseline: Boolean = false,
+    val mode: CaptureMode = CaptureMode.COMPANION,
+    val processPolicy: DictaphoneProcessPolicy = DictaphoneProcessPolicy.ON_STOP,
+    val bufferPolicy: RollingBufferPolicy = RollingBufferPolicy.OFF,
+    val pendingBookmarks: List<PendingBookmark> = emptyList(),
+    val waitReason: String? = null
+)
 data class Backlog(val count: Int = 0, val bytes: Long = 0, val samples: Long = 0) {
     val nearlyFull get() = count >= QUEUE_CHUNKS * 4 / 5 || bytes >= QUEUE_BYTES * 4 / 5
     fun canReserve(maxCount: Int, maxBytes: Long) =
@@ -33,9 +77,69 @@ interface AudioCodec {
     fun encode(pcm: ShortArray): ByteArray
     fun decode(data: ByteArray, samples: Int): ShortArray
 }
+
+interface PlaybackAudioEncoder {
+    val codec: String
+    val bitrateBps: Int
+    fun encode(pcm: ShortArray): ByteArray
+    fun decode(data: ByteArray, samples: Int): ShortArray
+}
+
+/** Deterministic PCM16 fallback encoder for JVM tests where Android MediaCodec is absent. */
+object PcmPlaybackEncoder : PlaybackAudioEncoder {
+    override val codec: String = "pcm16-le"
+    override val bitrateBps: Int = SAMPLE_RATE * 16
+    override fun encode(pcm: ShortArray): ByteArray {
+        val buf = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        buf.asShortBuffer().put(pcm)
+        return buf.array()
+    }
+    override fun decode(data: ByteArray, samples: Int): ShortArray {
+        require(samples >= 0 && data.size == samples * 2) { "Invalid PCM playback payload" }
+        val out = ShortArray(samples)
+        ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(out)
+        return out
+    }
+}
+
 interface SpeechGate : AutoCloseable {
     fun speech(frame: ShortArray, size: Int): Boolean
     fun quiet()
+}
+
+/** Dictaphone mode: continuous capture without gating, trimming or dropping quiet stretches. */
+class ContinuousCapture(startSample: Long, private val emit: (Long, ShortArray) -> Unit) {
+    private val buf = ShortArray(4096)
+    private var bufN = 0
+    private var bufStart = startSample
+    var position = startSample; private set
+    val durablePosition get() = if (bufN > 0) bufStart else position
+
+    fun feed(data: ShortArray, count: Int) {
+        require(count in 0..data.size)
+        var off = 0
+        while (off < count) {
+            if (bufN == 0) bufStart = position
+            val n = minOf(buf.size - bufN, count - off)
+            data.copyInto(buf, bufN, off, off + n)
+            bufN += n
+            off += n
+            position += n
+            if (bufN == buf.size) flush()
+        }
+    }
+
+    private fun flush() {
+        if (bufN == 0) return
+        val slice = buf.copyOf(bufN)
+        val start = bufStart
+        bufN = 0
+        try { emit(start, slice) } finally { slice.fill(0) }
+    }
+
+    fun finish() {
+        try { flush() } finally { buf.fill(0) }
+    }
 }
 
 /** Loudness rejects cheap negatives first. Only the second-stage classifier can admit speech. */

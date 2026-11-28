@@ -27,12 +27,37 @@ class ListeningService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var run: UUID? = null
     private var request = MicInterrupt()
+    @Volatile private var activeWriter: Journal.Writer? = null
+    @Volatile private var activePosition: Long = 0L
+    @Volatile private var activeMode: CaptureMode = CaptureMode.COMPANION
+    @Volatile private var activeStarted: Boolean = false
+    @Volatile private var activeNearlyFull: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val token = intent?.data?.schemeSpecificPart?.substringAfter("run/", "")
             ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
         when {
+            token != null && run == token && intent.action == BOOKMARK -> {
+                val note = intent.getStringExtra(EXTRA_BOOKMARK_NOTE).orEmpty()
+                val w = activeWriter
+                if (w != null && activeMode == CaptureMode.DICTAPHONE) {
+                    runCatching {
+                        w.bookmark(activePosition, System.currentTimeMillis(), note)
+                        app.bookmarkRecorded(token, w.id)
+                        manager.notify(
+                            LIVE,
+                            notification(
+                                token = token,
+                                mode = activeMode,
+                                started = activeStarted,
+                                nearlyFull = activeNearlyFull,
+                                bookmarks = app.listening.value.bookmarks
+                            )
+                        )
+                    }
+                }
+            }
             token != null && run == token && intent.action in setOf(PAUSE, STOP, DISMISS) -> {
                 app.stopping(token)
                 request.signal(when (intent.action) {
@@ -40,14 +65,19 @@ class ListeningService : Service() {
                 })
             }
             token != null && intent.action == START && run == null && app.consume(token) -> {
-                val resume = app.listening.value.source
+                val status = app.listening.value
+                val resume = status.source
+                val mode = status.mode
                 if (!controlsAvailable(this)) {
                     app.ended(token, EndReason.CONTROLS); stopSelf()
                 } else {
                     try {
+                        activeMode = mode
+                        activeStarted = false
+                        activeNearlyFull = false
                         if (Build.VERSION.SDK_INT >= 30) {
-                            startForeground(LIVE, notification(token), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-                        } else startForeground(LIVE, notification(token))
+                            startForeground(LIVE, notification(token, mode = mode), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                        } else startForeground(LIVE, notification(token, mode = mode))
                         manager.cancel(STOPPED)
                         run = token
                         request = MicInterrupt()
@@ -69,6 +99,7 @@ class ListeningService : Service() {
         var reason = EndReason.SERVICE
         var writer: Journal.Writer? = null
         var gate: VoiceGate? = null
+        var continuous: ContinuousCapture? = null
         var pack: MinutePack? = null
         var position = 0L
         var observedAt = System.currentTimeMillis()
@@ -85,10 +116,26 @@ class ListeningService : Service() {
                 addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             })
             watchingPower = true
-            val baseline = app.listening.value.baseline
-            val w = app.journal.begin(resume, System.currentTimeMillis(), power.percent, power.charge, baseline)
+            val currentStatus = app.listening.value
+            val baseline = currentStatus.baseline
+            val requestedMode = if (baseline) CaptureMode.COMPANION else currentStatus.mode
+            val processPolicy = currentStatus.processPolicy
+            val bufferPolicy = currentStatus.bufferPolicy
+            val w = app.journal.begin(
+                resume = resume,
+                now = System.currentTimeMillis(),
+                battery = power.percent,
+                charge = power.charge,
+                baseline = baseline,
+                mode = requestedMode,
+                processPolicy = processPolicy,
+                bufferPolicy = bufferPolicy
+            )
             writer = w
+            activeMode = w.mode
             position = w.firstSample
+            activePosition = position
+            activeWriter = w
             app.progress(token, w.id, app.journal.backlog())
             var firstFrameAt: Long? = null
             var warned = false
@@ -102,34 +149,60 @@ class ListeningService : Service() {
                 val backlog = app.journal.backlog()
                 app.progress(token, w.id, backlog, block.end)
                 if (!warned && backlog.nearlyFull) {
-                    manager.notify(LIVE, notification(token, started = true, nearlyFull = true))
+                    activeNearlyFull = true
+                    manager.notify(
+                        LIVE,
+                        notification(
+                            token = token,
+                            mode = w.mode,
+                            started = true,
+                            nearlyFull = true,
+                            bookmarks = app.listening.value.bookmarks
+                        )
+                    )
                     warned = true
                 }
                 w.reserveNext()
             }
             pack = p
-            val g = p?.let {
-                val detector = try { SileroGate(this) } catch (_: RuntimeException) { throw CaptureHalt(EndReason.GATE) }
-                VoiceGate(w.firstSample, detector, it::add)
+            if (p != null) {
+                if (w.mode == CaptureMode.DICTAPHONE) {
+                    continuous = ContinuousCapture(w.firstSample, p::add)
+                } else {
+                    val detector = try { SileroGate(this) } catch (_: RuntimeException) { throw CaptureHalt(EndReason.GATE) }
+                    gate = VoiceGate(w.firstSample, detector, p::add)
+                }
             }
-            gate = g
             val readyAt = android.os.SystemClock.elapsedRealtime()
             var nextBeat = w.firstSample
             reason = captureMic(this, { data, n ->
                 if (firstFrameAt == null) {
                     firstFrameAt = System.currentTimeMillis() - n * 1000L / SAMPLE_RATE
-                    manager.notify(LIVE, notification(token, started = true))
+                    activeStarted = true
+                    manager.notify(
+                        LIVE,
+                        notification(
+                            token = token,
+                            mode = w.mode,
+                            started = true,
+                            nearlyFull = activeNearlyFull,
+                            bookmarks = app.listening.value.bookmarks
+                        )
+                    )
                 }
-                g?.feed(data, n)
+                continuous?.feed(data, n)
+                gate?.feed(data, n)
                 position += n
+                activePosition = position
                 observedAt = wall(position)
             }, halt, {
                 controlsAvailable(this) && (android.os.SystemClock.elapsedRealtime() - readyAt < 1_000 ||
                     manager.activeNotifications.any { it.id == LIVE })
             }) {
-                p?.tick(g?.durablePosition ?: position)
+                val durable = continuous?.durablePosition ?: gate?.durablePosition ?: position
+                p?.tick(durable)
                 if (position >= nextBeat) {
-                    val safe = minOf(g?.durablePosition ?: position, p?.pendingStart ?: Long.MAX_VALUE)
+                    val safe = minOf(durable, p?.pendingStart ?: Long.MAX_VALUE)
                     w.checkpoint(safe, wall(safe))
                     app.progress(token, w.id, app.journal.backlog(), position)
                     nextBeat = position + 30L * SAMPLE_RATE
@@ -144,13 +217,30 @@ class ListeningService : Service() {
         catch (_: IllegalStateException) { reason = EndReason.MIC }
         catch (_: LinkageError) { reason = EndReason.GATE }
         finally {
+            activeWriter = null
             if (watchingPower) unregisterReceiver(powerChange)
-            try { gate?.finish(); pack?.flush() }
-            catch (e: CaptureHalt) { if (reason != EndReason.STOP && reason != EndReason.PAUSE) reason = e.reason }
+            try {
+                continuous?.finish()
+                gate?.finish()
+                pack?.flush()
+            } catch (e: CaptureHalt) { if (reason != EndReason.STOP && reason != EndReason.PAUSE) reason = e.reason }
             catch (_: Exception) { reason = EndReason.STORAGE }
+            val finishedId = writer?.id
+            val finishedMode = writer?.mode
+            val finishedPolicy = writer?.processPolicy
             try {
                 writer?.end(reason, observedAt, position, power.percent, power.charge)
             } catch (_: Exception) { reason = EndReason.STORAGE }
+            if (finishedId != null && finishedMode == CaptureMode.DICTAPHONE && reason == EndReason.STOP) {
+                if (finishedPolicy == DictaphoneProcessPolicy.ON_STOP) {
+                    app.handleDictaphoneStop(finishedId)
+                } else {
+                    runCatching {
+                        app.journal.setWaitReason(finishedId, "Waiting for external power (Dictaphone set to On charge).")
+                        app.changed(finishedId)
+                    }
+                }
+            }
             val finalReason = reason
             main.post {
                 // A destroyed instance may complete after a new service object exists.
@@ -175,13 +265,34 @@ class ListeningService : Service() {
         .setVisibility(Notification.VISIBILITY_PUBLIC)
         .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-    private fun notification(token: UUID, started: Boolean = false, nearlyFull: Boolean = false): Notification {
-        fun action(cmd: String) = PendingIntent.getService(this, 0, app.command(cmd, token), PendingIntent.FLAG_IMMUTABLE)
-        val b = base().setContentTitle(if (started) "Phone Memory • microphone on" else "Phone Memory • starting microphone")
-            .setContentText(if (nearlyFull) "Audio queue nearly full. Open the app to manage it." else "Use Pause or Stop to release the microphone.").setOngoing(true)
-            .setDeleteIntent(action(DISMISS))
-            .addAction(Notification.Action.Builder(null, "Pause", action(PAUSE)).build())
-            .addAction(Notification.Action.Builder(null, "Stop", action(STOP)).build())
+
+    private fun notification(
+        token: UUID,
+        mode: CaptureMode = CaptureMode.COMPANION,
+        started: Boolean = false,
+        nearlyFull: Boolean = false,
+        bookmarks: Int = 0
+    ): Notification {
+        fun action(cmd: String, reqCode: Int) =
+            PendingIntent.getService(this, reqCode, app.command(cmd, token), PendingIntent.FLAG_IMMUTABLE)
+        val modeName = if (mode == CaptureMode.DICTAPHONE) "Dictaphone" else "Companion"
+        val title = when {
+            !started -> "Phone Memory • starting $modeName"
+            mode == CaptureMode.DICTAPHONE && bookmarks > 0 -> "Phone Memory • Dictaphone on ($bookmarks bookmarked)"
+            else -> "Phone Memory • $modeName microphone on"
+        }
+        val body = when {
+            nearlyFull -> "Audio queue nearly full. Open the app to manage it."
+            mode == CaptureMode.DICTAPHONE -> "Tap Bookmark to mark a moment, or Pause / Stop to release the mic."
+            else -> "Use Pause or Stop to release the microphone."
+        }
+        val b = base().setContentTitle(title).setContentText(body).setOngoing(true)
+            .setDeleteIntent(action(DISMISS, 4))
+        if (mode == CaptureMode.DICTAPHONE) {
+            b.addAction(Notification.Action.Builder(null, "Bookmark", action(BOOKMARK, 1)).build())
+        }
+        b.addAction(Notification.Action.Builder(null, "Pause", action(PAUSE, 2)).build())
+        b.addAction(Notification.Action.Builder(null, "Stop", action(STOP, 3)).build())
         if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         return b.build()
     }
@@ -189,6 +300,8 @@ class ListeningService : Service() {
         const val START = "dev.phonememory.START"
         const val PAUSE = "dev.phonememory.PAUSE"
         const val STOP = "dev.phonememory.STOP"
+        const val BOOKMARK = "dev.phonememory.BOOKMARK"
+        const val EXTRA_BOOKMARK_NOTE = "bookmark_note"
         private const val DISMISS = "dev.phonememory.DISMISS"
         private const val CHANNEL = "listening-controls"
         private const val LIVE = 41

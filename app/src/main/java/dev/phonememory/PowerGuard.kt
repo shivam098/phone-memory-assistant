@@ -22,13 +22,35 @@ class PowerGuard(private val context: Context) {
         percent !in (threshold + 1)..100 -> EndReason.LOW_BATTERY
         else -> null
     }
-    fun canProcess(chargingOnly: Boolean) = captureReason() == null &&
-        power.currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE &&
-        context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
-            ?.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW, true) == false &&
-        context.getSystemService(android.os.UserManager::class.java).isUserUnlocked &&
-        (if (chargingOnly) battery.isCharging && context.getSystemService(KeyguardManager::class.java).isDeviceSecure
-        else !context.getSystemService(KeyguardManager::class.java).isDeviceLocked)
+    fun processBlockReason(chargingOnly: Boolean): String? {
+        when (captureReason()) {
+            EndReason.SAVER -> return "Battery Saver is on"
+            EndReason.LOW_BATTERY -> return "battery is at or below $threshold%"
+            else -> Unit
+        }
+        if (power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) {
+            return "phone is warm (thermal guard)"
+        }
+        val lowBroadcast = context.registerReceiver(
+            null,
+            android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED)
+        )?.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW, true) != false
+        if (lowBroadcast) return "Android battery-low state is active"
+        if (!context.getSystemService(android.os.UserManager::class.java).isUserUnlocked) {
+            return "phone has not been unlocked since restart"
+        }
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        return if (chargingOnly) {
+            when {
+                !battery.isCharging -> "waiting for external power"
+                !keyguard.isDeviceSecure -> "secure screen lock is required"
+                else -> null
+            }
+        } else {
+            if (keyguard.isDeviceLocked) "phone is locked" else null
+        }
+    }
+    fun canProcess(chargingOnly: Boolean) = processBlockReason(chargingOnly) == null
 }
 
 class SileroGate(context: Context) : SpeechGate {
