@@ -17,12 +17,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
 import java.util.UUID
 
 enum class Work(val label: String) {
     OPEN("Opening notebook"), SAVE("Saving"), FORGET("Forgetting"), IMPORT("Reading selected text"),
     MODEL("Updating local model"), SPEECH("Transcribing pending audio"), REVIEW("Updating source"),
-    REFRESH("Reading source status"), INSIGHT("Finding a highlight on this phone")
+    REFRESH("Reading source status"), INSIGHT("Finding a highlight on this phone"),
+    RECALL("Searching & verifying memory"), DIGEST("Building daily digest"),
+    CARDS("Building episode cards"), PROVIDER("Testing provider connection")
 }
 
 class Notebook(private val app: Application) : AndroidViewModel(app) {
@@ -62,6 +66,30 @@ class Notebook(private val app: Application) : AndroidViewModel(app) {
     var focusedSegment by mutableStateOf<UUID?>(null); private set
     var highlight by mutableStateOf<Excerpt?>(null); private set
 
+    // Step 3: Recall, Time-Window Q&A, Episode Cards, Daily Digest, and Pluggable Providers
+    val cloudBuildEnabled: Boolean = BuildConfig.CLOUD_ENABLED
+    var providerSettings by mutableStateOf(host.providerPrefs.loadSettings()); private set
+    var useEmbeddings by mutableStateOf(host.providerPrefs.useEmbeddings); private set
+    var hasVaultCloudKey by mutableStateOf(
+        host.credentialStore.hasApiKey(ProviderPreferences.DEFAULT_CREDENTIAL_ID, CredentialClass.VAULT_CLOUD)
+    ); private set
+    var hasPendingCloudAsrKey by mutableStateOf(
+        host.credentialStore.hasApiKey(ProviderPreferences.DEFAULT_CREDENTIAL_ID, CredentialClass.PENDING_CLOUD_ASR)
+    ); private set
+    var recallQuery by mutableStateOf(""); private set
+    var recallHits by mutableStateOf(emptyList<Pair<Source, RecallSearchHit?>>()); private set
+    var windowKind by mutableStateOf(TimeWindowKind.TODAY); private set
+    var windowModeFilter by mutableStateOf<CaptureMode?>(null); private set
+    var lastQuestion by mutableStateOf(""); private set
+    var lastAnswer by mutableStateOf<TimeWindowAnswer?>(null); private set
+    var lastRecallFailure by mutableStateOf<ProviderFailure?>(null); private set
+    var dailyDigest by mutableStateOf<DailyDigest?>(null); private set
+    var lastDigestFailure by mutableStateOf<ProviderFailure?>(null); private set
+    var episodeCards by mutableStateOf(emptyList<EpisodeCard>()); private set
+    var lastCardFailure by mutableStateOf<ProviderFailure?>(null); private set
+    var pendingForgottenReimport by mutableStateOf(false); private set
+    private var searchJob: Job? = null
+
     fun open() = launch(Work.OPEN, "Could not unlock or migrate local storage. Nothing was reset.") {
         sources = withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
@@ -70,7 +98,10 @@ class Notebook(private val app: Application) : AndroidViewModel(app) {
             catch (_: java.security.GeneralSecurityException) { host.overnightNotice("key-failed", false) }
             catch (_: java.security.ProviderException) { host.overnightNotice("key-failed", false) }
             catch (_: LocalProblem) { host.overnightNotice("key-failed", false) }
-            if (journal.awaitingUnlock > 0) { mergeForDisplay(); journal.open(nowMs = System.currentTimeMillis()) } else initial
+            val loaded = if (journal.awaitingUnlock > 0) { mergeForDisplay(); journal.open(nowMs = System.currentTimeMillis()) } else initial
+            host.memoryIndex.open()
+            host.memoryIndex.syncSources(loaded)
+            loaded
         }
         pending = withContext(Dispatchers.IO) { journal.backlog() }
         installed = modelLock.withLock {
@@ -79,8 +110,12 @@ class Notebook(private val app: Application) : AndroidViewModel(app) {
                 installedModels()
             }
         }
+        refreshCredentialFlags()
         ready = true
-        if (Model.SPEECH in installed) schedulePending()
+        refreshRecallResults(recallQuery)
+        if (Model.SPEECH in installed || providerSettings.providerFor(CapabilityKind.SPEECH_ASR) == ProviderKind.CLOUD) {
+            schedulePending()
+        }
         if (prefs.getBoolean("local-work", false)) {
             notice("Previous local processing was interrupted. Check the source and pending audio.")
             markProcessing(false)
@@ -103,8 +138,16 @@ class Notebook(private val app: Application) : AndroidViewModel(app) {
     fun hideLockedNotebook() {
         visible = false
         host.player.stop(clearNotice = true)
-        fence.advance(); job?.cancel(); work = null
-        sources = emptyList(); highlight = null; selected = null; focusedSegment = null; ready = false
+        host.cloudProvider.cancelAllInFlight()
+        runCatching { host.memoryIndex.lock() }
+        fence.advance(); job?.cancel(); searchJob?.cancel(); work = null
+        sources = emptyList(); recallHits = emptyList()
+        highlight = null; selected = null; focusedSegment = null
+        lastAnswer = null; lastRecallFailure = null
+        dailyDigest = null; lastDigestFailure = null
+        episodeCards = emptyList(); lastCardFailure = null
+        pendingForgottenReimport = false
+        ready = false
         discardDraft()
     }
     private fun mergeForDisplay(): MergeResult = try { OvernightMerge.mergeReady(host) }
@@ -145,6 +188,20 @@ class Notebook(private val app: Application) : AndroidViewModel(app) {
     private fun replace(src: Source) {
         sources = (sources.filterNot { it.id == src.id } + src).sortedByDescending { it.createdAt }
         if (highlight?.source == src.id && highlight?.span?.revision != src.revision) highlight = null
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!host.isLocked) {
+                runCatching {
+                    host.memoryIndex.syncSource(src)
+                    if (selected == src.id) {
+                        val cards = host.recallCoordinator.ensureEpisodeCards(src, ZoneId.systemDefault())
+                        withContext(Dispatchers.Main) {
+                            if (selected == src.id) episodeCards = cards
+                        }
+                    }
+                }
+            }
+        }
+        refreshRecallResults(recallQuery)
     }
     fun notice(text: String) { message = text }
     fun hint(value: SpeechHint) {
@@ -186,14 +243,29 @@ class Notebook(private val app: Application) : AndroidViewModel(app) {
     fun edit(value: String) {
         if (value.length <= MAX_TEXT_BYTES) draft = value else notice("Draft limit reached (16 KiB when saved).")
     }
-    fun discardDraft() { draft = ""; origin = Origin.NOTE }
-    fun view(id: UUID?) {
+    fun discardDraft() { draft = ""; origin = Origin.NOTE; pendingForgottenReimport = false }
+    fun view(id: UUID?, focusSeg: UUID? = null) {
         if (work == Work.INSIGHT) cancelLocal()
         if (id == null || playback.value.sourceId != id) host.player.stop(clearNotice = true)
         selected = id
-        focusedSegment = null
+        focusedSegment = focusSeg
         highlight = null
+        lastCardFailure = null
+        episodeCards = emptyList()
         message = ""
+        if (id != null) {
+            val target = sources.firstOrNull { it.id == id }
+            if (target != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val cards = runCatching {
+                        host.recallCoordinator.ensureEpisodeCards(target, ZoneId.systemDefault())
+                    }.getOrDefault(emptyList())
+                    withContext(Dispatchers.Main) {
+                        if (selected == id) episodeCards = cards
+                    }
+                }
+            }
+        }
     }
 
     fun playFrom(src: Source, offsetMs: Long, focusSeg: UUID? = null) {
@@ -234,26 +306,50 @@ class Notebook(private val app: Application) : AndroidViewModel(app) {
             notice("Retained audio deleted. Transcript and bookmarks were kept.")
         }
 
-    fun save() = launch(Work.SAVE, "Could not encrypt or save this source. Your draft is still here.") {
+    fun save(allowForgottenReimport: Boolean = false) = launch(Work.SAVE, "Could not encrypt or save this source. Your draft is still here.") {
         val text = draft
         val kind = origin
-        val source = withContext(Dispatchers.IO) { journal.add(kind, text) }
+        val source = try {
+            withContext(Dispatchers.IO) {
+                val created = journal.add(kind, text, allowForgottenReimport = allowForgottenReimport)
+                host.memoryIndex.syncSource(created)
+                created
+            }
+        } catch (e: ForgottenImportException) {
+            pendingForgottenReimport = true
+            throw e
+        }
+        pendingForgottenReimport = false
         sources = listOf(source) + sources
+        dailyDigest = null
+        refreshRecallResults(recallQuery)
         discardDraft()
         view(source.id)
         notice("Saved on this phone.")
+    }
+
+    fun dismissForgottenReimportPrompt() {
+        pendingForgottenReimport = false
     }
 
     fun forget(id: UUID) {
         if (work == Work.INSIGHT || work == Work.SPEECH) cancelLocal()
         if (playback.value.sourceId == id) host.player.stop(clearNotice = true)
         launch(Work.FORGET, "Could not delete the source. It has not been marked forgotten.") {
-            withContext(Dispatchers.IO) { journal.forget(id) }
+            withContext(Dispatchers.IO) {
+                journal.forget(id)
+                host.memoryIndex.removeSource(id)
+            }
             androidx.work.WorkManager.getInstance(app).cancelAllWorkByTag("asr:$id")
             pending = withContext(Dispatchers.IO) { journal.backlog() }
             sources = sources.filterNot { it.id == id }
+            if (lastAnswer?.claims?.any { cl -> cl.citations.any { it.span.source == id } } == true) {
+                lastAnswer = null
+            }
+            dailyDigest = null
+            refreshRecallResults(recallQuery)
             view(null)
-            notice("Source forgotten. Its audio, bookmarks, search matches and highlight are gone.")
+            notice("Source forgotten. Its audio, bookmarks, search matches, cards, and digest entries are gone.")
         }
     }
 
@@ -262,6 +358,7 @@ class Notebook(private val app: Application) : AndroidViewModel(app) {
         val text = withContext(Dispatchers.IO) { stream(uri).use(::readTextImport) }
         draft = text
         origin = Origin.IMPORT
+        pendingForgottenReimport = false
         notice("Review the imported text, then save. The original file is untouched.")
     }
 
@@ -287,41 +384,388 @@ class Notebook(private val app: Application) : AndroidViewModel(app) {
     private suspend fun schedulePending() = withContext(Dispatchers.IO) {
         journal.queue().forEach { ChargingTranscription.enqueue(app, it) }
     }
-    fun transcribe(id: UUID, minutes: Int?) = launch(Work.SPEECH, "Local transcription failed. Untranscribed audio remains queued.") {
-        require(minutes == null || minutes in setOf(5, 15, 60))
-        if (!visible) throw LocalProblem("Open the notebook to process audio.")
-        if (Model.SPEECH !in installed) throw LocalProblem("Install the multilingual speech model first.")
-        val hint = speechHint
-        markProcessing(true)
-        lastProcessed = id
-        val count = modelLock.withLock {
-            withContext(Dispatchers.IO) {
-                if (!power.canProcess(false)) throw PowerDeferred()
-                val eligible = if (minutes == null) {
-                    journal.queueForSource(id)
-                } else {
-                    recentWindow(journal.queue(), id, minutes, System.currentTimeMillis())
-                }
-                if (eligible.isEmpty()) return@withContext 0
-                inference.openSpeech(hint).use { engine ->
+
+    fun transcribe(id: UUID, minutes: Int?, oneShotLocal: Boolean = false) =
+        launch(Work.SPEECH, "Transcription failed. Untranscribed audio remains queued.") {
+            require(minutes == null || minutes in setOf(5, 15, 60))
+            if (!visible) throw LocalProblem("Open the notebook to process audio.")
+            val chosen = if (oneShotLocal) ProviderKind.LOCAL else providerSettings.providerFor(CapabilityKind.SPEECH_ASR)
+            if (chosen == ProviderKind.LOCAL && Model.SPEECH !in installed) {
+                throw LocalProblem("Install the multilingual speech model first.")
+            }
+            val hint = speechHint
+            markProcessing(true)
+            lastProcessed = id
+            val count = modelLock.withLock {
+                withContext(Dispatchers.IO) {
+                    if (!power.canProcess(false)) throw PowerDeferred()
+                    val eligible = if (minutes == null) {
+                        journal.queueForSource(id)
+                    } else {
+                        recentWindow(journal.queue(), id, minutes, System.currentTimeMillis())
+                    }
+                    if (eligible.isEmpty()) return@withContext 0
                     var completed = 0
-                    for (item in eligible) {
-                        if (processChunk(host, engine, item)) completed++
-                        val backlog = journal.backlog()
-                        withContext(Dispatchers.Main) { pending = backlog; notice("$completed passage(s) transcribed locally.") }
+                    if (chosen == ProviderKind.CLOUD) {
+                        for (item in eligible) {
+                            if (processCloudChunk(host, item)) completed++
+                            val backlog = journal.backlog()
+                            withContext(Dispatchers.Main) { pending = backlog; notice("$completed passage(s) transcribed via cloud ASR.") }
+                        }
+                    } else {
+                        inference.openSpeech(hint).use { engine ->
+                            for (item in eligible) {
+                                if (processChunk(host, engine, item)) completed++
+                                val backlog = journal.backlog()
+                                withContext(Dispatchers.Main) { pending = backlog; notice("$completed passage(s) transcribed locally.") }
+                            }
+                        }
                     }
                     journal.setWaitReason(id, null)
                     completed
                 }
             }
+            val retained = withContext(Dispatchers.IO) { journal.needsRetainedAudio(id) }
+            val provLabel = if (chosen == ProviderKind.CLOUD) "cloud ASR" else "local ASR"
+            notice(
+                when {
+                    count == 0 -> "No pending chunks wholly inside this selection."
+                    retained -> "$count passage(s) saved as unreviewed $provLabel. Encrypted playable audio retained."
+                    else -> "$count passage(s) saved as unreviewed $provLabel. Raw pending audio deleted."
+                }
+            )
         }
-        val retained = withContext(Dispatchers.IO) { journal.needsRetainedAudio(id) }
-        notice(
-            when {
-                count == 0 -> "No pending chunks wholly inside this selection."
-                retained -> "$count passage(s) saved as unreviewed ASR. Encrypted playable audio retained."
-                else -> "$count passage(s) saved as unreviewed ASR. Raw pending audio deleted."
+
+    fun updateRecallQuery(query: String) {
+        if (query.length > 160) return
+        recallQuery = query
+        refreshRecallResults(query)
+    }
+
+    private fun refreshRecallResults(query: String) {
+        searchJob?.cancel()
+        val snapshot = sources
+        val embed = useEmbeddings
+        if (query.isBlank()) {
+            recallHits = snapshot.map { it to null }
+            return
+        }
+        searchJob = viewModelScope.launch {
+            val mapped = withContext(Dispatchers.IO) {
+                if (host.isLocked || !ready) return@withContext emptyList<Pair<Source, RecallSearchHit?>>()
+                val byId = snapshot.associateBy { it.id }
+                val hits = runCatching {
+                    host.memoryIndex.search(
+                        query = query,
+                        sourcesById = byId,
+                        options = RecallSearchOptions(useEmbeddings = embed, limit = 20)
+                    )
+                }.getOrDefault(emptyList())
+                val seenSources = linkedSetOf<UUID>()
+                val pairs = mutableListOf<Pair<Source, RecallSearchHit?>>()
+                for (hit in hits) {
+                    val src = byId[hit.sourceId] ?: continue
+                    if (seenSources.add(src.id)) {
+                        pairs += src to hit
+                    }
+                }
+                pairs
             }
+            if (recallQuery == query) {
+                recallHits = mapped
+            }
+        }
+    }
+
+    fun chooseWindowKind(kind: TimeWindowKind) {
+        windowKind = kind
+        lastRecallFailure = null
+    }
+
+    fun chooseWindowModeFilter(mode: CaptureMode?) {
+        windowModeFilter = mode
+        lastRecallFailure = null
+    }
+
+    fun askTimeWindow(question: String, oneShotLocal: Boolean = false) =
+        launch(Work.RECALL, "Could not complete time-window recall.") {
+            val trimmed = question.trim()
+            if (trimmed.isEmpty()) throw LocalProblem("Enter a question for the selected time window.")
+            lastQuestion = trimmed
+            lastRecallFailure = null
+            val spec = TimeWindowSpec(
+                kind = windowKind,
+                zoneId = ZoneId.systemDefault(),
+                captureModes = windowModeFilter?.let { setOf(it) }
+            )
+            val outcome = withContext(Dispatchers.IO) {
+                val queued = journal.queue()
+                host.recallCoordinator.ask(
+                    question = trimmed,
+                    windowSpec = spec,
+                    sources = sources,
+                    queuedItems = queued,
+                    nowMs = System.currentTimeMillis(),
+                    useEmbeddings = useEmbeddings,
+                    oneShotProviderOverride = if (oneShotLocal) ProviderKind.LOCAL else null,
+                    deviceUnlocked = !host.isLocked
+                )
+            }
+            when (outcome) {
+                is ProviderOutcome.Success -> {
+                    lastAnswer = outcome.value
+                    lastRecallFailure = null
+                    notice("Verified ${outcome.value.claims.size} grounded item(s) • ${outcome.egressBadge}")
+                }
+                is ProviderOutcome.Failure -> {
+                    lastRecallFailure = outcome.error
+                    notice(outcome.error.message)
+                }
+            }
+        }
+
+    fun transcribeWindowPending(oneShotLocal: Boolean = false) =
+        launch(Work.SPEECH, "Could not transcribe pending window audio.") {
+            if (!visible) throw LocalProblem("Open the notebook to process audio.")
+            val chosen = if (oneShotLocal) ProviderKind.LOCAL else providerSettings.providerFor(CapabilityKind.SPEECH_ASR)
+            if (chosen == ProviderKind.LOCAL && Model.SPEECH !in installed) {
+                throw LocalProblem("Install the multilingual speech model first.")
+            }
+            val nowMs = System.currentTimeMillis()
+            val resolved = TimeWindowSpec(
+                kind = windowKind,
+                zoneId = ZoneId.systemDefault(),
+                captureModes = windowModeFilter?.let { setOf(it) }
+            ).resolve(nowMs)
+            markProcessing(true)
+            val touched = mutableSetOf<UUID>()
+            val completed = modelLock.withLock {
+                withContext(Dispatchers.IO) {
+                    if (!power.canProcess(false)) throw PowerDeferred()
+                    val byId = sources.associateBy { it.id }
+                    val eligible = journal.queue().filter { q ->
+                        val src = byId[q.source]
+                        val startWall = src?.wallTimeAtSessionMs(q.start * 1000L / SAMPLE_RATE) ?: q.at
+                        val endWall = src?.wallTimeAtSessionMs(q.end * 1000L / SAMPLE_RATE) ?: q.at
+                        resolved.overlaps(startWall, endWall) && (src == null || resolved.matchesSource(src))
+                    }
+                    if (eligible.isEmpty()) return@withContext 0
+                    var count = 0
+                    if (chosen == ProviderKind.CLOUD) {
+                        for (item in eligible) {
+                            if (processCloudChunk(host, item)) {
+                                count++
+                                touched += item.source
+                            }
+                        }
+                    } else {
+                        inference.openSpeech(speechHint).use { engine ->
+                            for (item in eligible) {
+                                if (processChunk(host, engine, item)) {
+                                    count++
+                                    touched += item.source
+                                }
+                            }
+                        }
+                    }
+                    touched.forEach { journal.setWaitReason(it, null) }
+                    count
+                }
+            }
+            for (srcId in touched) {
+                withContext(Dispatchers.IO) { journal.sourceIfPresent(srcId) }?.let(::replace)
+            }
+            pending = withContext(Dispatchers.IO) { journal.backlog() }
+            notice("Processed $completed pending chunk(s) in ${windowKind.label}.")
+            if (lastQuestion.isNotBlank()) {
+                refreshPending = true
+            }
+        }
+
+    fun buildDailyDigest(localDay: String? = null, oneShotLocal: Boolean = false) =
+        launch(Work.DIGEST, "Could not build daily digest.") {
+            val zone = ZoneId.systemDefault()
+            val targetDay = localDay ?: when (windowKind) {
+                TimeWindowKind.YESTERDAY -> Instant.now().atZone(zone).toLocalDate().minusDays(1).toString()
+                else -> Instant.now().atZone(zone).toLocalDate().toString()
+            }
+            lastDigestFailure = null
+            val outcome = withContext(Dispatchers.IO) {
+                host.recallCoordinator.ensureDailyDigest(
+                    localDay = targetDay,
+                    zoneId = zone,
+                    sources = sources,
+                    oneShotProviderOverride = if (oneShotLocal) ProviderKind.LOCAL else null,
+                    deviceUnlocked = !host.isLocked
+                )
+            }
+            when (outcome) {
+                is ProviderOutcome.Success -> {
+                    dailyDigest = outcome.value
+                    lastDigestFailure = null
+                    notice("Daily digest ready for $targetDay • ${outcome.egressBadge}")
+                }
+                is ProviderOutcome.Failure -> {
+                    lastDigestFailure = outcome.error
+                    notice(outcome.error.message)
+                }
+            }
+        }
+
+    fun clearDailyDigest() {
+        dailyDigest = null
+        lastDigestFailure = null
+    }
+
+    fun generateCardsForSelected(oneShotLocal: Boolean = false) {
+        val id = selected ?: return
+        val src = sources.firstOrNull { it.id == id } ?: return
+        launch(Work.CARDS, "Could not generate episode cards.") {
+            lastCardFailure = null
+            val outcome = withContext(Dispatchers.IO) {
+                host.recallCoordinator.generateEpisodeCards(
+                    source = src,
+                    zoneId = ZoneId.systemDefault(),
+                    oneShotProviderOverride = if (oneShotLocal) ProviderKind.LOCAL else null,
+                    deviceUnlocked = !host.isLocked
+                )
+            }
+            when (outcome) {
+                is ProviderOutcome.Success -> {
+                    if (selected == id) episodeCards = outcome.value
+                    notice("Built ${outcome.value.size} episode card(s) • ${outcome.egressBadge}")
+                }
+                is ProviderOutcome.Failure -> {
+                    lastCardFailure = outcome.error
+                    notice(outcome.error.message)
+                }
+            }
+        }
+    }
+
+    fun openCitation(citation: VerifiedCitation, playAudio: Boolean = false) {
+        val src = sources.firstOrNull { it.id == citation.span.source } ?: return
+        view(src.id, focusSeg = citation.span.segment)
+        val startMs = citation.playFromMs
+        if (playAudio && citation.audioAvailability == AudioAvailability.AVAILABLE && startMs != null) {
+            playFrom(src, startMs, citation.span.segment)
+        }
+    }
+
+    fun openSpan(span: EvidenceSpan) {
+        val src = sources.firstOrNull { it.id == span.source } ?: return
+        view(src.id, focusSeg = span.segment)
+    }
+
+    fun setOfflineOnly(enabled: Boolean) {
+        val next = host.providerPrefs.saveSettings(providerSettings.copy(offlineOnly = enabled), useEmbeddings)
+        providerSettings = next
+        host.recallCoordinator.updateSettings(next)
+        notice(
+            if (next.offlineOnly) "Offline Only enabled. Cloud egress is blocked and any in-flight cloud call was cancelled."
+            else "Offline Only turned off. Selected BYOK cloud capabilities can send minimized payloads."
+        )
+    }
+
+    fun setUseEmbeddingsSetting(enabled: Boolean) {
+        val next = host.providerPrefs.saveSettings(providerSettings, embeddingsEnabled = enabled)
+        providerSettings = next
+        useEmbeddings = host.providerPrefs.useEmbeddings
+        refreshRecallResults(recallQuery)
+        notice(if (useEmbeddings) "Hybrid retrieval: FTS5 + cross-script embeddings enabled." else "Lexical retrieval: FTS5 + Hinglish normalizer only.")
+    }
+
+    fun setCapabilityProvider(capability: CapabilityKind, kind: ProviderKind) {
+        val updatedSelections = providerSettings.selections.toMutableMap().apply { put(capability, kind) }
+        val next = host.providerPrefs.saveSettings(providerSettings.copy(selections = updatedSelections), useEmbeddings)
+        providerSettings = next
+        host.recallCoordinator.updateSettings(next)
+        notice("${capability.label} set to ${next.providerFor(capability).label}.")
+    }
+
+    fun saveCloudEndpoint(capability: CapabilityKind, endpointUrl: String, modelId: String) {
+        val updatedConfigs = providerSettings.cloudConfigs.toMutableMap().apply {
+            put(
+                capability,
+                CloudEndpointConfig(
+                    endpointUrl = endpointUrl.trim(),
+                    modelId = modelId.trim().ifBlank { "default" },
+                    credentialKeyId = ProviderPreferences.DEFAULT_CREDENTIAL_ID
+                )
+            )
+        }
+        val next = host.providerPrefs.saveSettings(providerSettings.copy(cloudConfigs = updatedConfigs), useEmbeddings)
+        providerSettings = next
+        host.recallCoordinator.updateSettings(next)
+        notice("Saved endpoint for ${capability.label}.")
+    }
+
+    fun setAllowLockedCloudAsr(enabled: Boolean) {
+        if (!enabled) {
+            host.credentialStore.removeApiKey(ProviderPreferences.DEFAULT_CREDENTIAL_ID, CredentialClass.PENDING_CLOUD_ASR)
+        }
+        val next = host.providerPrefs.saveSettings(providerSettings.copy(allowLockedCloudAsr = enabled), useEmbeddings)
+        providerSettings = next
+        host.recallCoordinator.updateSettings(next)
+        refreshCredentialFlags()
+        notice(
+            if (next.allowLockedCloudAsr) "Locked background Cloud ASR enabled (save API key with locked-ASR option to populate pending key)."
+            else "Locked background Cloud ASR disabled and pending credential cleared."
+        )
+    }
+
+    fun saveByokApiKey(rawKeyText: String, includeLockedPendingAsr: Boolean) {
+        val trimmed = rawKeyText.trim()
+        if (trimmed.isEmpty()) {
+            notice("Enter a non-empty API key to store in Android Keystore.")
+            return
+        }
+        val chars = trimmed.toCharArray()
+        try {
+            host.credentialStore.putApiKey(ProviderPreferences.DEFAULT_CREDENTIAL_ID, CredentialClass.VAULT_CLOUD, chars)
+            if (includeLockedPendingAsr && providerSettings.allowLockedCloudAsr) {
+                host.credentialStore.putApiKey(ProviderPreferences.DEFAULT_CREDENTIAL_ID, CredentialClass.PENDING_CLOUD_ASR, chars)
+            }
+            refreshCredentialFlags()
+            notice(
+                if (includeLockedPendingAsr && providerSettings.allowLockedCloudAsr)
+                    "API key sealed in Android Keystore (unlocked vault + locked Cloud ASR pending class)."
+                else
+                    "API key sealed in Android Keystore (unlocked-only vault class)."
+            )
+        } catch (e: LocalProblem) {
+            notice(e.explanation)
+        } finally {
+            chars.fill('\u0000')
+        }
+    }
+
+    fun clearByokApiKeys() {
+        host.credentialStore.removeApiKey(ProviderPreferences.DEFAULT_CREDENTIAL_ID, CredentialClass.VAULT_CLOUD)
+        host.credentialStore.removeApiKey(ProviderPreferences.DEFAULT_CREDENTIAL_ID, CredentialClass.PENDING_CLOUD_ASR)
+        refreshCredentialFlags()
+        notice("Removed BYOK API keys from Android Keystore.")
+    }
+
+    fun testProviderConnection(capability: CapabilityKind) =
+        launch(Work.PROVIDER, "Cloud connection test failed.") {
+            val outcome = withContext(Dispatchers.IO) {
+                host.recallCoordinator.testCloudConnection(capability, deviceUnlocked = !host.isLocked)
+            }
+            when (outcome) {
+                is ProviderOutcome.Success -> notice("${outcome.value} • ${outcome.egressBadge}")
+                is ProviderOutcome.Failure -> notice(outcome.error.message)
+            }
+        }
+
+    private fun refreshCredentialFlags() {
+        hasVaultCloudKey = host.credentialStore.hasApiKey(
+            ProviderPreferences.DEFAULT_CREDENTIAL_ID,
+            CredentialClass.VAULT_CLOUD
+        )
+        hasPendingCloudAsrKey = host.credentialStore.hasApiKey(
+            ProviderPreferences.DEFAULT_CREDENTIAL_ID,
+            CredentialClass.PENDING_CLOUD_ASR
         )
     }
 
@@ -354,7 +798,9 @@ class Notebook(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelLocal() {
-        if (work != Work.SPEECH && work != Work.INSIGHT) return
+        val active = work
+        if (active !in setOf(Work.SPEECH, Work.INSIGHT, Work.RECALL, Work.DIGEST, Work.CARDS, Work.PROVIDER)) return
+        host.cloudProvider.cancelAllInFlight()
         fence.advance()
         job?.cancel()
         work = null

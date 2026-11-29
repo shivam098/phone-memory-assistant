@@ -47,7 +47,7 @@ fun NotebookScreen(
     install: (Model) -> Unit
 ) {
     var models by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var providers by remember { mutableStateOf(false) }
     var liveBookmarkNote by remember { mutableStateOf("") }
     val live by book.listening.collectAsStateWithLifecycle()
     val changes by book.changes.collectAsStateWithLifecycle()
@@ -71,11 +71,12 @@ fun NotebookScreen(
     val backlog = book.backlogForDisplay()
     val source = book.sources.find { it.id == book.selected }
     val idle = book.work == null && book.ready
-    val leave: () -> Unit = { models = false; book.view(null) }
-    BackHandler(enabled = models || source != null) { leave() }
+    val leave: () -> Unit = { models = false; providers = false; book.view(null) }
+    BackHandler(enabled = models || providers || source != null) { leave() }
 
     MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
         Surface(Modifier.fillMaxSize()) {
+            ForgottenReimportDialog(book)
             if (diagnostics) AlertDialog(
                 onDismissRequest = { diagnostics = false },
                 title = { Text("Local capture diagnostics") },
@@ -166,12 +167,18 @@ fun NotebookScreen(
             ) {
                 item {
                     Text(
-                        "ON THIS PHONE",
+                        if (book.providerSettings.offlineOnly) "OFFLINE ONLY • ON THIS PHONE"
+                        else "BYOK CLOUD ENABLED • EGRESS AUDITED",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        if (models) "Local models" else if (source != null) "Source" else "Phone Memory",
+                        when {
+                            models -> "Local models"
+                            providers -> "Providers & Egress"
+                            source != null -> "Source"
+                            else -> "Phone Memory"
+                        },
                         style = MaterialTheme.typography.headlineMedium
                     )
                 }
@@ -221,7 +228,7 @@ fun NotebookScreen(
                 if (book.work != null) item {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text(book.work?.label.orEmpty())
-                    if (book.work == Work.INSIGHT || book.work == Work.SPEECH) {
+                    if (book.work in setOf(Work.INSIGHT, Work.SPEECH, Work.RECALL, Work.DIGEST, Work.CARDS, Work.PROVIDER)) {
                         TextButton(onClick = book::cancelLocal) { Text("Cancel processing") }
                     }
                 }
@@ -229,6 +236,10 @@ fun NotebookScreen(
                 if (!book.ready && book.work == null) item { Button(onClick = book::open) { Text("Retry opening") } }
 
                 when {
+                    providers -> {
+                        item { ProviderSettingsItems(book = book, idle = idle, onBack = leave) }
+                    }
+
                     models -> {
                         item {
                             Text("No downloads in this app. Copy the pinned model files to your phone, then choose them from Files. Models run on the CPU; device quality and speed are unverified.")
@@ -339,15 +350,27 @@ fun NotebookScreen(
                                     Text("Last capture interval battery: ${c.startBattery}% → ${c.lastBattery}%")
                                 if (c.startCharge >= 0 && c.lastCharge >= 0)
                                     Text("Charge-counter change: ${c.lastCharge - c.startCharge} µAh")
-                                if (Model.SPEECH !in book.installed) {
-                                    Text("Transcription unavailable until the local speech model is installed.")
+                                val asrProvider = book.providerSettings.providerFor(CapabilityKind.SPEECH_ASR)
+                                val canProcessSpeech = (asrProvider == ProviderKind.LOCAL && Model.SPEECH in book.installed) ||
+                                    (asrProvider == ProviderKind.CLOUD && !book.providerSettings.offlineOnly)
+                                if (!canProcessSpeech) {
+                                    Text(
+                                        if (asrProvider == ProviderKind.CLOUD)
+                                            "Cloud speech transcription is blocked while Offline Only is enabled."
+                                        else "Transcription unavailable until the local speech model is installed."
+                                    )
+                                    if (asrProvider == ProviderKind.CLOUD && Model.SPEECH in book.installed) {
+                                        OutlinedButton(enabled = idle, onClick = { book.transcribe(source.id, null, oneShotLocal = true) }) {
+                                            Text("Use on-device speech model (this run)")
+                                        }
+                                    }
                                 } else if (c.mode == CaptureMode.DICTAPHONE) {
                                     OutlinedButton(enabled = idle, onClick = { book.transcribe(source.id, null) }) {
-                                        Text("Process recording now")
+                                        Text("Process recording now (${asrProvider.label})")
                                     }
                                 } else {
                                     var minutes by remember { mutableIntStateOf(15) }
-                                    Text("Process now • only pending chunks in the last:")
+                                    Text("Process now (${asrProvider.label}) • only pending chunks in the last:")
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         for (m in listOf(5, 15, 60)) FilterChip(
                                             selected = minutes == m,
@@ -443,6 +466,8 @@ fun NotebookScreen(
                             }
                         }
 
+                        item { EpisodeCardsSection(book = book, source = source, idle = idle) }
+
                         items(source.segments, key = { it.id.toString() }) { seg ->
                             var editing by remember { mutableStateOf(false) }
                             val segAudio = source.audioAvailabilityFor(seg, nowMs)
@@ -534,7 +559,7 @@ fun NotebookScreen(
                             )
                             PrivateInput(book.draft, "Write or review a note", idle, singleLine = false, book::edit)
                             Row {
-                                Button(enabled = idle && book.draft.isNotBlank(), onClick = book::save) { Text("Save locally") }
+                                Button(enabled = idle && book.draft.isNotBlank(), onClick = { book.save() }) { Text("Save locally") }
                                 TextButton(enabled = idle && book.draft.isNotEmpty(), onClick = book::discardDraft) { Text("Discard draft") }
                             }
                             OutlinedButton(enabled = idle && book.draft.isEmpty(), onClick = pickText) { Text("Import UTF-8 text") }
@@ -621,32 +646,59 @@ fun NotebookScreen(
                                 TextButton(enabled = book.lowLimit > 5 && live.token == null, onClick = { book.setLimit(book.lowLimit - 5) }) { Text("−5%") }
                                 TextButton(enabled = book.lowLimit < 50 && live.token == null, onClick = { book.setLimit(book.lowLimit + 5) }) { Text("+5%") }
                             }
-                            TextButton(enabled = idle, onClick = { models = true }) { Text("Manage local models") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(enabled = idle, onClick = { models = true }) { Text("Manage local models") }
+                                TextButton(enabled = idle, onClick = { providers = true }) {
+                                    Text(
+                                        if (book.providerSettings.offlineOnly) "Providers (Offline Only)"
+                                        else "Providers (Cloud BYOK)"
+                                    )
+                                }
+                            }
                         }
 
                         item {
                             HorizontalDivider()
                             Text("Recall", style = MaterialTheme.typography.titleLarge)
-                            PrivateInput(query, "Find words on the same line", idle, singleLine = true) {
-                                if (it.length <= 160) query = it
-                            }
+                            TimeWindowRecallSection(book = book, idle = idle)
+                            Spacer(Modifier.height(8.dp))
+                            Text("Hybrid cross-script search", style = MaterialTheme.typography.titleMedium)
+                            PrivateInput(
+                                value = book.recallQuery,
+                                hint = "Search English, हिन्दी, or Hinglish (e.g. सेंसर / sensor / dawai)",
+                                enabled = idle,
+                                singleLine = true,
+                                change = book::updateRecallQuery
+                            )
                         }
-                        val hits = if (query.isBlank()) book.sources.map { it to null }
-                        else recall(book.sources, query).map { h -> book.sources.first { it.id == h.source } to h }
+                        val hits = if (book.recallQuery.isBlank()) book.sources.map { it to null } else book.recallHits
                         if (hits.isEmpty() && book.ready) item {
-                            Text(if (query.isBlank()) "No memories yet." else "No matching transcribed source. Pending audio is not searched.")
+                            Text(if (book.recallQuery.isBlank()) "No memories yet." else "No matching transcribed source. Pending audio is not searched.")
                         }
                         items(hits, key = { it.first.id.toString() }) { (src, hit) ->
                             val modeTag = src.captureMode?.label ?: src.origin.label
-                            OutlinedCard(onClick = { book.view(src.id) }, enabled = idle, modifier = Modifier.fillMaxWidth()) {
+                            val matchedSeg = hit?.let { h -> src.segments.firstOrNull { it.id == h.segmentId } }
+                            val matchVia = hit?.let { h ->
+                                when {
+                                    h.matchedByFts && h.matchedByEmbedding -> " · FTS5+Embed"
+                                    h.matchedByFts -> " · FTS5"
+                                    h.matchedByEmbedding -> " · Embed"
+                                    else -> ""
+                                }
+                            }.orEmpty()
+                            OutlinedCard(
+                                onClick = { book.view(src.id, focusSeg = matchedSeg?.id) },
+                                enabled = idle,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 Column(Modifier.padding(12.dp)) {
                                     Text(
                                         "$modeTag • ${src.reference}" +
-                                            (hit?.let { " · r${it.span.revision} · ${it.span.segment.toString().take(8)} · line ${it.line}" } ?: ""),
+                                            (hit?.let { " · r${it.revision} · ${it.segmentId.toString().take(8)}$matchVia" } ?: ""),
                                         style = MaterialTheme.typography.labelLarge
                                     )
                                     Text(
-                                        hit?.text ?: src.segments.firstOrNull()?.text ?: src.coverage?.waitReason ?: "No transcript yet.",
+                                        matchedSeg?.text ?: src.segments.firstOrNull()?.text ?: src.coverage?.waitReason ?: "No transcript yet.",
                                         maxLines = 3,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -662,7 +714,7 @@ fun NotebookScreen(
 
 /** Native field so that IMEs receive Android's no-learning request; the user's keyboard is trusted. */
 @Composable
-private fun PrivateInput(value: String, hint: String, enabled: Boolean, singleLine: Boolean, change: (String) -> Unit) {
+internal fun PrivateInput(value: String, hint: String, enabled: Boolean, singleLine: Boolean, change: (String) -> Unit) {
     val listener by rememberUpdatedState(change)
     val color = MaterialTheme.colorScheme.onSurface.toArgb()
     val hintColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
@@ -674,7 +726,7 @@ private fun PrivateInput(value: String, hint: String, enabled: Boolean, singleLi
                 (if (singleLine) 0 else InputType.TYPE_TEXT_FLAG_MULTI_LINE)
             imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             isSaveEnabled = false
-            filters = arrayOf(InputFilter.LengthFilter(if (singleLine) 160 else MAX_TEXT_BYTES))
+            filters = arrayOf(InputFilter.LengthFilter(if (singleLine) 512 else MAX_TEXT_BYTES))
             setMaxLines(if (singleLine) 1 else 6)
             doAfterTextChanged { listener(it.toString()) }
         } },

@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 internal class PowerDeferred : Exception()
+internal class CloudAsrProblem(val failure: ProviderFailure) : LocalProblem(failure.message)
 
 private suspend fun PowerGuard.checkPower(chargingOnly: Boolean) {
     currentCoroutineContext().ensureActive()
@@ -24,6 +25,52 @@ private suspend fun PowerGuard.checkPower(chargingOnly: Boolean) {
 }
 
 private data class DecodedChunkResult(val segment: Segment, val playbackAudio: EncodedPlaybackAudio?)
+
+private suspend fun decodeCloud(
+    app: MemoryApp,
+    input: AudioInput,
+    power: PowerGuard,
+    chargingOnly: Boolean,
+    retainPlaybackAudio: Boolean
+): DecodedChunkResult {
+    power.checkPower(chargingOnly)
+    val durationSec = maxOf(1L, input.item.samples.toLong() / SAMPLE_RATE)
+    val outcome = app.recallCoordinator.transcribeCloudChunk(
+        audioBytes = input.encoded,
+        codec = "audio/flac",
+        durationSeconds = durationSec,
+        languageHint = app.capturePrefs.speechHint.code,
+        deviceUnlocked = !app.isLocked
+    )
+    val success = when (outcome) {
+        is ProviderOutcome.Success -> outcome
+        is ProviderOutcome.Failure -> throw CloudAsrProblem(outcome.error)
+    }
+    var playback: EncodedPlaybackAudio? = null
+    var ok = false
+    try {
+        if (retainPlaybackAudio) {
+            power.checkPower(chargingOnly)
+            val pcm = FlacCodec.decode(input.encoded, input.item.samples)
+            try {
+                val compressed = AacPlaybackCodec.encode(pcm)
+                playback = EncodedPlaybackAudio(compressed, AacPlaybackCodec.CODEC_NAME, AacPlaybackCodec.BITRATE_BPS)
+            } finally {
+                pcm.fill(0)
+            }
+        }
+        val segment = input.passage(
+            text = success.value,
+            producer = "${success.producer} • ${success.egressBadge}",
+            provenance = Provenance.CLOUD_ASR,
+            audioInput = AudioInputKind.LOSSLESS_FLAC
+        )
+        ok = true
+        return DecodedChunkResult(segment, playback)
+    } finally {
+        if (!ok) playback?.bytes?.fill(0)
+    }
+}
 
 private suspend fun decode(
     input: AudioInput,
@@ -91,6 +138,32 @@ internal suspend fun processChunk(app: MemoryApp, engine: LocalInference.ChunkDe
     }
 }
 
+internal suspend fun processCloudChunk(app: MemoryApp, item: Queued): Boolean {
+    val power = PowerGuard(app)
+    power.checkPower(false)
+    val retain = app.journal.needsRetainedAudio(item.source)
+    val input = app.journal.input(item.source, item.sequence) ?: return false
+    input.use {
+        val decoded = decodeCloud(app, it, power, false, retain)
+        try {
+            power.checkPower(false)
+            app.journal.publish(
+                input = it,
+                value = decoded.segment.text,
+                producer = decoded.segment.producer,
+                playbackAudio = decoded.playbackAudio,
+                provenance = decoded.segment.provenance,
+                audioInput = decoded.segment.audioInput
+            )
+            if (retain) BufferExpiryWorker.ensureScheduled(app)
+            app.changed(item.source)
+            return true
+        } finally {
+            decoded.playbackAudio?.bytes?.fill(0)
+        }
+    }
+}
+
 class ChargingTranscription(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val app = applicationContext as MemoryApp
@@ -100,7 +173,15 @@ class ChargingTranscription(ctx: Context, params: WorkerParameters) : CoroutineW
         try {
             app.modelLock.withLock {
                 if (!PowerGuard(app).canProcess(true)) return@withContext Result.retry()
-                if (!app.inference.models.getValue(Model.SPEECH).installed()) return@withContext Result.success()
+                val settings = app.recallCoordinator.currentSettings()
+                val chosenAsr = settings.providerFor(CapabilityKind.SPEECH_ASR)
+                if (chosenAsr == ProviderKind.LOCAL && !app.inference.models.getValue(Model.SPEECH).installed()) {
+                    return@withContext Result.success()
+                }
+                if (chosenAsr == ProviderKind.CLOUD) {
+                    if (settings.offlineOnly) return@withContext Result.success()
+                    if (app.isLocked && !settings.allowLockedCloudAsr) return@withContext Result.success()
+                }
                 val retain = app.journal.needsRetainedAudio(id)
                 val input = app.journal.input(id, sequence)
                 if (input == null) {
@@ -110,8 +191,12 @@ class ChargingTranscription(ctx: Context, params: WorkerParameters) : CoroutineW
                 val power = PowerGuard(app)
                 var sealedLocked: Boolean
                 input.use {
-                    val decoded = app.inference.openSpeech(app.capturePrefs.speechHint).use { engine ->
-                        decode(it, engine, power, true, retain)
+                    val decoded = if (chosenAsr == ProviderKind.CLOUD) {
+                        decodeCloud(app, it, power, true, retain)
+                    } else {
+                        app.inference.openSpeech(app.capturePrefs.speechHint).use { engine ->
+                            decode(it, engine, power, true, retain)
+                        }
                     }
                     try {
                         val seg = decoded.segment

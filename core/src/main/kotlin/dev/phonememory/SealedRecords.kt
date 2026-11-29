@@ -271,3 +271,15 @@ internal fun SealedRecords.expirySchedule(): List<ExpiryEntry> {
         List(count) { ExpiryEntry(readLong(), readLong()) }
     }
 }
+
+internal fun SealedRecords.saveOriginFingerprint(digestHex: String, byteLength: Long) = write("origin.fp", replace = true) {
+    writeUTF(digestHex)
+    writeLong(byteLength)
+}
+
+internal fun SealedRecords.originFingerprint(): Pair<String, Long>? {
+    if (!File(dir, "origin.fp").isFile) return null
+    return read("origin.fp") {
+        readUTF() to readLong()
+    }
+}

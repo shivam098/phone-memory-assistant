@@ -139,13 +139,14 @@ data class Source(
         segments.firstOrNull { seg ->
             val s = seg.startMs ?: return@firstOrNull false
             val e = seg.endMs ?: s
-            bookmark.atMs in s..e
+            if (e > s) bookmark.atMs >= s && bookmark.atMs < e else bookmark.atMs == s
         }?.let { return it }
         return segments.minByOrNull { seg ->
             val s = seg.startMs ?: 0L
             val e = seg.endMs ?: s
             when {
                 bookmark.atMs < s -> s - bookmark.atMs
+                bookmark.atMs >= e && e > s -> bookmark.atMs - e + 1
                 bookmark.atMs > e -> bookmark.atMs - e
                 else -> 0L
             }
@@ -182,7 +183,7 @@ data class Excerpt(val span: EvidenceSpan, val line: Int, val text: String) {
         return current.audioAvailabilityFor(seg, nowMs)
     }
 }
-class LocalProblem(val explanation: String) : Exception()
+open class LocalProblem(val explanation: String) : Exception()
 
 const val MAX_TEXT_BYTES = 16 * 1024
 const val MAX_BOOKMARK_NOTE_BYTES = 1024

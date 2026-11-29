@@ -102,19 +102,20 @@ class Journal(private val root: File, private val master: (Boolean) -> SecretKey
             syncDir(b.dir)
         }
     }
-    private fun make(source: Source) {
+    private fun make(source: Source, originFp: Pair<String, Long>? = null) {
         if (dirs().size >= 100) throw LocalProblem("Notebook full (100 sources). Forget a source first.")
         val id = source.id
         val temp = File(root, "$id.creating")
         if (!temp.mkdir()) throw IOException("Cannot stage source")
         val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
         try {
-            seal(File(temp, "key"), id, master(dirs().isEmpty()), key)
+            seal(File(temp, "key"), id, master(dirs().isEmpty() && !File(root, "forget.markers").isFile), key)
             SealedRecords(temp, id, key).use { b ->
                 b.write("source") { writeLong(source.createdAt); writeUTF(source.origin.name) }
                 source.segments.forEachIndexed { i, s -> b.writeSegment(i + 1L, s) }
                 if (source.bookmarks.isNotEmpty()) b.saveBookmarks(source.bookmarks)
                 if (source.retainedAudio.isNotEmpty()) b.saveRetainedMeta(source.retainedAudio)
+                if (originFp != null) b.saveOriginFingerprint(originFp.first, originFp.second)
                 source.coverage?.let { c -> pendingBox(temp, id, create = true).use { it.saveState(c) } }
             }
             Files.move(temp.toPath(), File(root, id.toString()).toPath(), StandardCopyOption.ATOMIC_MOVE)
@@ -228,11 +229,54 @@ class Journal(private val root: File, private val master: (Boolean) -> SecretKey
     @Synchronized fun currentRevision(id: UUID): Long? =
         if (!File(root, id.toString()).isDirectory) null else box(id).use { revisions(it.dir).lastOrNull() ?: 0L }
     @Synchronized fun sourceIfPresent(id: UUID) = if (File(root, id.toString()).isDirectory) source(id) else null
-    @Synchronized fun add(origin: Origin, value: String): Source =
-        Source(UUID.randomUUID(), System.currentTimeMillis(), origin, cleanText(value)).also(::make)
+    @Synchronized fun add(
+        origin: Origin,
+        value: String,
+        allowForgottenReimport: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): Source {
+        val cleaned = cleanText(value)
+        val fp = if (origin == Origin.IMPORT) {
+            val rawBytes = cleaned.toByteArray(Charsets.UTF_8)
+            val mKey = master(dirs().isEmpty() && !File(root, "forget.markers").isFile)
+            val computed = ForgetMarkerStore.computeFingerprint(root, mKey, rawBytes)
+            if (!allowForgottenReimport && ForgetMarkerStore.isForgotten(root, mKey, computed.first, computed.second)) {
+                throw ForgottenImportException()
+            }
+            computed
+        } else null
+        return Source(UUID.randomUUID(), nowMs, origin, cleaned).also { make(it, fp) }
+    }
 
-    @Synchronized fun forget(id: UUID) {
+    @Synchronized fun importBytes(
+        rawBytes: ByteArray,
+        allowForgottenReimport: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): Source {
+        val cleaned = readTextImport(rawBytes.inputStream())
+        val mKey = master(dirs().isEmpty() && !File(root, "forget.markers").isFile)
+        val computed = ForgetMarkerStore.computeFingerprint(root, mKey, rawBytes)
+        if (!allowForgottenReimport && ForgetMarkerStore.isForgotten(root, mKey, computed.first, computed.second)) {
+            throw ForgottenImportException()
+        }
+        return Source(UUID.randomUUID(), nowMs, Origin.IMPORT, cleaned).also { make(it, computed) }
+    }
+
+    @Synchronized fun forgetMarkers(): List<ForgetMarker> {
+        if (!File(root, "forget.markers").isFile) return emptyList()
+        return ForgetMarkerStore.markers(root, master(false))
+    }
+
+    @Synchronized fun forget(id: UUID, nowMs: Long = System.currentTimeMillis()) {
         if (active?.id == id) throw LocalProblem("Stop recording before forgetting this session.")
+        val originFp = try {
+            if (File(root, id.toString()).isDirectory) box(id).use { it.originFingerprint() } else null
+        } catch (_: Exception) {
+            null
+        }
+        if (originFp != null) {
+            ForgetMarkerStore.recordForgotten(root, master(false), originFp.first, originFp.second, nowMs)
+        }
         val trash = File(root, "$id.trash")
         Files.move(File(root, id.toString()).toPath(), trash.toPath(), StandardCopyOption.ATOMIC_MOVE)
         syncDir(root)

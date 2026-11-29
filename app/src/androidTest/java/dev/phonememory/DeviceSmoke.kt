@@ -17,7 +17,12 @@ class DeviceSmoke {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun noNetworkOrBackupAndKeystoreRoundTrip() {
-        assertEquals(PackageManager.PERMISSION_DENIED, context.packageManager.checkPermission(
+        val expectedInternet = if (BuildConfig.CLOUD_ENABLED) {
+            PackageManager.PERMISSION_GRANTED
+        } else {
+            PackageManager.PERMISSION_DENIED
+        }
+        assertEquals(expectedInternet, context.packageManager.checkPermission(
             android.Manifest.permission.INTERNET, context.packageName))
         assertEquals(0, context.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
         val alias = "test-${UUID.randomUUID()}"

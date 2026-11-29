@@ -69,7 +69,30 @@ class MemoryApp : Application() {
 
     internal val nightKeys by lazy { OvernightKeys(this) }
     val capturePrefs by lazy { CapturePreferences(this) }
+    val credentialStore by lazy { AndroidKeystoreCredentialStore(this) }
+    val providerPrefs by lazy { ProviderPreferences(this) }
     val isLocked get() = getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked
+    val sqlCipherBackend by lazy {
+        val keyMgr = SqlCipherKeyManager(this, VaultKey("phone-memory-v2", true))
+        SqlCipherIndexBackend(File(noBackupFilesDir, "index-v1/memory-index.db"), keyMgr::openRawKey)
+    }
+    private val embedder by lazy { CrossScriptFeatureEmbedder() }
+    val memoryIndex by lazy { MemoryIndex(sqlCipherBackend) { embedder } }
+    val localProvider by lazy { LocalMemoryProvider(localModelReady = { true }, producerLabel = "local-on-device-0.5") }
+    val cloudProvider by lazy {
+        CloudMemoryProvider(
+            credentialStore = credentialStore,
+            isOfflineOnly = { providerPrefs.loadSettings().offlineOnly }
+        )
+    }
+    val recallCoordinator by lazy {
+        RecallCoordinator(
+            index = memoryIndex,
+            localProvider = localProvider,
+            cloudProvider = cloudProvider,
+            settings = providerPrefs.loadSettings()
+        )
+    }
     val journal by lazy {
         val wrapper = VaultKey("phone-memory-v2", true)
         val guard = {
@@ -173,12 +196,23 @@ class MemoryApp : Application() {
     fun handleDictaphoneStop(sourceId: UUID) {
         appScope.launch {
             val power = PowerGuard(this@MemoryApp)
-            val speechInstalled = inference.models.getValue(Model.SPEECH).installed()
-            if (!speechInstalled) {
+            val settings = recallCoordinator.currentSettings()
+            val chosenAsr = settings.providerFor(CapabilityKind.SPEECH_ASR)
+            if (chosenAsr == ProviderKind.LOCAL && !inference.models.getValue(Model.SPEECH).installed()) {
                 runCatching {
                     journal.setWaitReason(
                         sourceId,
                         "Queued for external power: install the local speech model first."
+                    )
+                }
+                changed(sourceId)
+                return@launch
+            }
+            if (chosenAsr == ProviderKind.CLOUD && settings.offlineOnly) {
+                runCatching {
+                    journal.setWaitReason(
+                        sourceId,
+                        "Cloud speech transcription blocked by Offline Only — switch Speech transcription to On device or disable Offline Only."
                     )
                 }
                 changed(sourceId)
@@ -209,9 +243,15 @@ class MemoryApp : Application() {
                         changed(sourceId)
                         return@withLock
                     }
-                    inference.openSpeech(capturePrefs.speechHint).use { engine ->
+                    if (chosenAsr == ProviderKind.CLOUD) {
                         for (item in items) {
-                            processChunk(this@MemoryApp, engine, item)
+                            processCloudChunk(this@MemoryApp, item)
+                        }
+                    } else {
+                        inference.openSpeech(capturePrefs.speechHint).use { engine ->
+                            for (item in items) {
+                                processChunk(this@MemoryApp, engine, item)
+                            }
                         }
                     }
                     journal.setWaitReason(sourceId, null)
@@ -222,6 +262,11 @@ class MemoryApp : Application() {
                 runCatching {
                     journal.setWaitReason(sourceId, "Queued for external power: $why.")
                     journal.queueForSource(sourceId).forEach { ChargingTranscription.enqueue(this@MemoryApp, it) }
+                }
+                changed(sourceId)
+            } catch (e: CloudAsrProblem) {
+                runCatching {
+                    journal.setWaitReason(sourceId, e.failure.message)
                 }
                 changed(sourceId)
             } catch (_: Exception) {

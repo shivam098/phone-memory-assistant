@@ -1,0 +1,77 @@
+{
+  "specVersion": "0.5",
+  "windowVectors": [
+    {
+      "id": "kolkata_last_24h",
+      "kind": "LAST_24_HOURS",
+      "nowMs": 1772798400000,
+      "zoneId": "Asia/Kolkata",
+      "expectedStartMs": 1772712000000,
+      "expectedEndMs": 1772798400000
+    },
+    {
+      "id": "kolkata_last_7d",
+      "kind": "LAST_7_DAYS",
+      "nowMs": 1772798400000,
+      "zoneId": "Asia/Kolkata",
+      "expectedStartMs": 1772193600000,
+      "expectedEndMs": 1772798400000
+    },
+    {
+      "id": "kolkata_today",
+      "kind": "TODAY",
+      "nowMs": 1772798400000,
+      "zoneId": "Asia/Kolkata",
+      "expectedStartMs": 1772735400000,
+      "expectedEndMs": 1772821800000
+    },
+    {
+      "id": "kolkata_yesterday",
+      "kind": "YESTERDAY",
+      "nowMs": 1772798400000,
+      "zoneId": "Asia/Kolkata",
+      "expectedStartMs": 1772649000000,
+      "expectedEndMs": 1772735400000
+    },
+    {
+      "id": "los_angeles_today_before_dst",
+      "kind": "TODAY",
+      "nowMs": 1772798400000,
+      "zoneId": "America/Los_Angeles",
+      "expectedStartMs": 1772784000000,
+      "expectedEndMs": 1772870400000
+    }
+  ],
+  "midnightCrossingEpisodeVector": {
+    "zoneId": "Asia/Kolkata",
+    "sourceId": "33333333-3333-4333-8333-333333333333",
+    "sessionStartMs": 1772735220000,
+    "expectedEpisodeStartLocalDay": "2026-03-05",
+    "segments": [
+      {
+        "id": "33333333-3333-4333-8333-333333333301",
+        "order": 1,
+        "startMs": 0,
+        "endMs": 20000,
+        "text": "Late evening check-in before midnight.",
+        "expectedEvidenceLocalDay": "2026-03-05"
+      },
+      {
+        "id": "33333333-3333-4333-8333-333333333302",
+        "order": 2,
+        "startMs": 240000,
+        "endMs": 250000,
+        "text": "I will review the invoice tomorrow morning.",
+        "expectedEvidenceLocalDay": "2026-03-06"
+      }
+    ]
+  },
+  "coverageVector": {
+    "windowStartMs": 1772193600000,
+    "windowEndMs": 1772798400000,
+    "transcribedSpeechMs": 21000,
+    "pendingSpeechMs": 35000,
+    "gatedSilenceMs": 360000,
+    "interruptedGapMs": 30000
+  }
+}

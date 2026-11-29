@@ -13,12 +13,29 @@ android {
         applicationId = "dev.phonememory"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 4
+        versionName = "0.5.0"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildFeatures { compose = true }
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("offline") {
+            dimension = "distribution"
+            isDefault = true
+            buildConfigField("boolean", "CLOUD_ENABLED", "false")
+        }
+        create("cloud") {
+            dimension = "distribution"
+            applicationIdSuffix = ".cloud"
+            versionNameSuffix = "-cloud"
+            buildConfigField("boolean", "CLOUD_ENABLED", "true")
+        }
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -44,6 +61,8 @@ dependencies {
     vadWeights("org.silero:silero_vad:6478567951ae5c9979ad7b234185b5515f4be7a1@onnx")
     implementation(platform("androidx.compose:compose-bom:2025.02.00"))
     implementation("androidx.compose.material3:material3")
+    implementation("net.zetetic:sqlcipher-android:4.6.1@aar")
+    implementation("androidx.sqlite:sqlite-ktx:2.4.0")
     implementation("com.k2fsa:sherpa-onnx-static-link-onnxruntime:1.12.14@aar")
     implementation("com.google.mediapipe:tasks-genai:0.10.27")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
