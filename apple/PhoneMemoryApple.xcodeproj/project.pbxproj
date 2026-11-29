@@ -1,0 +1,436 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		21242CD00192817B2DE29A4F /* IOSAudioAndBackgroundServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = D458D9DE1C0DEFA5430CF16D /* IOSAudioAndBackgroundServices.swift */; };
+		3E2C03D584BF09F515A657AE /* PhoneMemoryiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B964CD4ED22C5CA25D84472 /* PhoneMemoryiOSApp.swift */; };
+		6930BE5833EBF7D109EC7595 /* PhoneMemoryMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FBC1811E549D3C588151331 /* PhoneMemoryMacApp.swift */; };
+		881DDB43513D07219C99270D /* MemoryCore in Frameworks */ = {isa = PBXBuildFile; productRef = 401683CC7344988C4CD8745C /* MemoryCore */; };
+		F83674869A04034D852DFD2C /* MacAudioAndPowerServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73016F0833B3F5DB9F4ABD1B /* MacAudioAndPowerServices.swift */; };
+		FBFA4405A8C5DF57A4B61525 /* MemoryCore in Frameworks */ = {isa = PBXBuildFile; productRef = 342CEEB5E30BC7DAEE6C98A4 /* MemoryCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0AF6EBAE4A90FF5F18EA7253 /* PhoneMemoryiOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PhoneMemoryiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5B964CD4ED22C5CA25D84472 /* PhoneMemoryiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMemoryiOSApp.swift; sourceTree = "<group>"; };
+		5FBC1811E549D3C588151331 /* PhoneMemoryMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMemoryMacApp.swift; sourceTree = "<group>"; };
+		73016F0833B3F5DB9F4ABD1B /* MacAudioAndPowerServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacAudioAndPowerServices.swift; sourceTree = "<group>"; };
+		D458D9DE1C0DEFA5430CF16D /* IOSAudioAndBackgroundServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSAudioAndBackgroundServices.swift; sourceTree = "<group>"; };
+		E30600605B2C7AD2F1F1B59B /* MemoryCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = MemoryCore; path = MemoryCore; sourceTree = SOURCE_ROOT; };
+		ED1F391B1BDF8871A7D763A8 /* PhoneMemoryMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PhoneMemoryMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		010725E1BAF237693401B5A4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FBFA4405A8C5DF57A4B61525 /* MemoryCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0502815982AEA4AA730D614F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				881DDB43513D07219C99270D /* MemoryCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		08E656435D1FFDF4EF9D8FDA /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				D458D9DE1C0DEFA5430CF16D /* IOSAudioAndBackgroundServices.swift */,
+				5B964CD4ED22C5CA25D84472 /* PhoneMemoryiOSApp.swift */,
+			);
+			name = Sources;
+			path = PhoneMemoryiOS/Sources;
+			sourceTree = "<group>";
+		};
+		39D5A108F7E12ED6620BE157 = {
+			isa = PBXGroup;
+			children = (
+				E45A43DD6B7901486791FDCF /* Packages */,
+				08E656435D1FFDF4EF9D8FDA /* Sources */,
+				F4468D895BACCDE2E7C3DE01 /* Sources */,
+				E35D8473F1ADDFA40B8BD836 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		E35D8473F1ADDFA40B8BD836 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				0AF6EBAE4A90FF5F18EA7253 /* PhoneMemoryiOS.app */,
+				ED1F391B1BDF8871A7D763A8 /* PhoneMemoryMac.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		E45A43DD6B7901486791FDCF /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				E30600605B2C7AD2F1F1B59B /* MemoryCore */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		F4468D895BACCDE2E7C3DE01 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				73016F0833B3F5DB9F4ABD1B /* MacAudioAndPowerServices.swift */,
+				5FBC1811E549D3C588151331 /* PhoneMemoryMacApp.swift */,
+			);
+			name = Sources;
+			path = PhoneMemoryMac/Sources;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		BE46AA96F6DA7C1781E4D715 /* PhoneMemoryMac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CD1CAAC7C3901DD74165070C /* Build configuration list for PBXNativeTarget "PhoneMemoryMac" */;
+			buildPhases = (
+				8CB89804044A35D1A9C69ED3 /* Sources */,
+				010725E1BAF237693401B5A4 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PhoneMemoryMac;
+			packageProductDependencies = (
+				342CEEB5E30BC7DAEE6C98A4 /* MemoryCore */,
+			);
+			productName = PhoneMemoryMac;
+			productReference = ED1F391B1BDF8871A7D763A8 /* PhoneMemoryMac.app */;
+			productType = "com.apple.product-type.application";
+		};
+		C39EF16856D3BF357F1F70BC /* PhoneMemoryiOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8C030EA44364206CE5430051 /* Build configuration list for PBXNativeTarget "PhoneMemoryiOS" */;
+			buildPhases = (
+				3A64582BE650BE1A8E1644FE /* Sources */,
+				0502815982AEA4AA730D614F /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PhoneMemoryiOS;
+			packageProductDependencies = (
+				401683CC7344988C4CD8745C /* MemoryCore */,
+			);
+			productName = PhoneMemoryiOS;
+			productReference = 0AF6EBAE4A90FF5F18EA7253 /* PhoneMemoryiOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		2B37CD8581528BB156F7A86D /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 830B18DAD5954795E7BDAD09 /* Build configuration list for PBXProject "PhoneMemoryApple" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 39D5A108F7E12ED6620BE157;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				54CD2954D8A0ABDAA3AE0256 /* XCLocalSwiftPackageReference "MemoryCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = E35D8473F1ADDFA40B8BD836 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				BE46AA96F6DA7C1781E4D715 /* PhoneMemoryMac */,
+				C39EF16856D3BF357F1F70BC /* PhoneMemoryiOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		3A64582BE650BE1A8E1644FE /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				21242CD00192817B2DE29A4F /* IOSAudioAndBackgroundServices.swift in Sources */,
+				3E2C03D584BF09F515A657AE /* PhoneMemoryiOSApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8CB89804044A35D1A9C69ED3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F83674869A04034D852DFD2C /* MacAudioAndPowerServices.swift in Sources */,
+				6930BE5833EBF7D109EC7595 /* PhoneMemoryMacApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		046F183AFCB90D9486D9AE35 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = PhoneMemoryMac/PhoneMemoryMac.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = PhoneMemoryMac/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.phonememory.mac;
+				PRODUCT_NAME = PhoneMemoryMac;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		A08CD08A9B685A61797A87E6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		DAB81FAB679D966D0740C544 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		E82F9C8B664825D843DCD445 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = PhoneMemoryiOS/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.phonememory.ios;
+				PRODUCT_NAME = PhoneMemoryiOS;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		E872686CC55F5B4E6D5CC829 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = PhoneMemoryiOS/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.phonememory.ios;
+				PRODUCT_NAME = PhoneMemoryiOS;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		F83EAB053AB2230626691B9D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = PhoneMemoryMac/PhoneMemoryMac.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = PhoneMemoryMac/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.phonememory.mac;
+				PRODUCT_NAME = PhoneMemoryMac;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		830B18DAD5954795E7BDAD09 /* Build configuration list for PBXProject "PhoneMemoryApple" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DAB81FAB679D966D0740C544 /* Debug */,
+				A08CD08A9B685A61797A87E6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		8C030EA44364206CE5430051 /* Build configuration list for PBXNativeTarget "PhoneMemoryiOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E872686CC55F5B4E6D5CC829 /* Debug */,
+				E82F9C8B664825D843DCD445 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		CD1CAAC7C3901DD74165070C /* Build configuration list for PBXNativeTarget "PhoneMemoryMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				046F183AFCB90D9486D9AE35 /* Debug */,
+				F83EAB053AB2230626691B9D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		54CD2954D8A0ABDAA3AE0256 /* XCLocalSwiftPackageReference "MemoryCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = MemoryCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		342CEEB5E30BC7DAEE6C98A4 /* MemoryCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MemoryCore;
+		};
+		401683CC7344988C4CD8745C /* MemoryCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MemoryCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 2B37CD8581528BB156F7A86D /* Project object */;
+}

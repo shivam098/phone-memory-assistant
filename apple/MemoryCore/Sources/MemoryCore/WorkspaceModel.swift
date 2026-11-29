@@ -1,0 +1,867 @@
+import AudioToolbox
+import AVFoundation
+import CryptoKit
+import Foundation
+import Speech
+
+public let kMaxTextBytes: Int = 16 * 1024
+
+/// Pending audio recording sealed under Class C (`AfterFirstUnlockThisDeviceOnly`) awaiting ASR.
+public struct PendingAudioRecord: Codable, Equatable, Sendable, Identifiable {
+    public var id: UUID
+    public var createdAtMs: Int64
+    public var mode: CaptureMode
+    public var processPolicy: DictaphoneProcessPolicy
+    public var bufferPolicy: RollingBufferPolicy
+    public var coverage: Coverage
+    public var bookmarks: [Bookmark]
+    public var encryptedAudioFilename: String
+    public var audioCodec: String
+    public var bitrateBps: Int
+    public var durationMs: Int64
+    public var samplesCount: Int
+    public var bytesCount: Int64
+    public var sha256Hex: String
+    public var checkpointedSegmentCount: Int
+
+    public init(
+        id: UUID = UUID(),
+        createdAtMs: Int64,
+        mode: CaptureMode,
+        processPolicy: DictaphoneProcessPolicy,
+        bufferPolicy: RollingBufferPolicy,
+        coverage: Coverage,
+        bookmarks: [Bookmark],
+        encryptedAudioFilename: String,
+        audioCodec: String = "audio/mp4a-latm",
+        bitrateBps: Int = 28_000,
+        durationMs: Int64,
+        samplesCount: Int,
+        bytesCount: Int64,
+        sha256Hex: String,
+        checkpointedSegmentCount: Int = 0
+    ) {
+        self.id = id
+        self.createdAtMs = createdAtMs
+        self.mode = mode
+        self.processPolicy = processPolicy
+        self.bufferPolicy = bufferPolicy
+        self.coverage = coverage
+        self.bookmarks = bookmarks
+        self.encryptedAudioFilename = encryptedAudioFilename
+        self.audioCodec = audioCodec
+        self.bitrateBps = bitrateBps
+        self.durationMs = durationMs
+        self.samplesCount = samplesCount
+        self.bytesCount = bytesCount
+        self.sha256Hex = sha256Hex
+        self.checkpointedSegmentCount = checkpointedSegmentCount
+    }
+
+    public func asPendingAudioItem() -> PendingAudioItem {
+        PendingAudioItem(
+            source: id,
+            sequence: 1,
+            startSample: 0,
+            endSample: Int64(samplesCount),
+            samples: samplesCount,
+            capturedAtMs: createdAtMs + max(durationMs, 1_000),
+            bytes: bytesCount
+        )
+    }
+}
+
+/// Manages Class C sealed pending captures so a restarted worker can reopen pending files even while the vault is locked.
+public final class PendingCaptureStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private let directoryURL: URL
+    private let keyStore: KeyMaterialStore
+    private let fm = FileManager.default
+    private let pendingKeyAccount = "pending.queue.master.key"
+
+    public init(directoryURL: URL, keyStore: KeyMaterialStore) throws {
+        self.directoryURL = directoryURL
+        self.keyStore = keyStore
+        try ProtectedFileSystem.prepareDirectory(directoryURL)
+    }
+
+    public func loadOrCreatePendingKeyData() throws -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return try loadOrCreatePendingKeyLocked()
+    }
+
+    private func loadOrCreatePendingKeyLocked() throws -> Data {
+        if let raw = try keyStore.loadKey(account: pendingKeyAccount, tier: .pendingAfterFirstUnlock) {
+            return raw
+        }
+        let created = AesGcmBox.generateKeyData()
+        try keyStore.saveKey(created, account: pendingKeyAccount, tier: .pendingAfterFirstUnlock)
+        return created
+    }
+
+    private var manifestURL: URL {
+        directoryURL.appendingPathComponent("pending.manifest.enc")
+    }
+
+    public func listRecords() throws -> [PendingAudioRecord] {
+        lock.lock()
+        defer { lock.unlock() }
+        return try readManifestLocked()
+    }
+
+    public func enqueueAudio(
+        aacData: Data,
+        createdAtMs: Int64,
+        mode: CaptureMode,
+        processPolicy: DictaphoneProcessPolicy,
+        bufferPolicy: RollingBufferPolicy,
+        coverage: Coverage,
+        bookmarks: [Bookmark],
+        durationMs: Int64,
+        samplesCount: Int
+    ) throws -> PendingAudioRecord {
+        lock.lock()
+        defer { lock.unlock() }
+        let keyData = try loadOrCreatePendingKeyLocked()
+        let recordId = UUID()
+        let audioFile = "pending_\(recordId.uuidString).aac.enc"
+        let audioURL = directoryURL.appendingPathComponent(audioFile)
+        let sealedAudio = try AesGcmBox.seal(aacData, keyData: keyData)
+        try ProtectedFileSystem.writeProtected(sealedAudio, to: audioURL, protection: .classCUntilFirstUserAuth)
+
+        let digestHex = ForgetMarkerStore.sha256Hex(aacData)
+        let rec = PendingAudioRecord(
+            id: recordId,
+            createdAtMs: createdAtMs,
+            mode: mode,
+            processPolicy: processPolicy,
+            bufferPolicy: bufferPolicy,
+            coverage: coverage,
+            bookmarks: bookmarks,
+            encryptedAudioFilename: audioFile,
+            durationMs: durationMs,
+            samplesCount: samplesCount,
+            bytesCount: Int64(aacData.count),
+            sha256Hex: digestHex
+        )
+        var all = try readManifestLocked()
+        all.append(rec)
+        try writeManifestLocked(all, keyData: keyData)
+        return rec
+    }
+
+    public func decryptPendingAudio(for record: PendingAudioRecord) throws -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        let keyData = try loadOrCreatePendingKeyLocked()
+        let url = directoryURL.appendingPathComponent(record.encryptedAudioFilename)
+        let sealed = try Data(contentsOf: url)
+        return try AesGcmBox.open(sealed, keyData: keyData)
+    }
+
+    public func updateCheckpoint(id: UUID, checkpointedSegmentCount: Int) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let keyData = try loadOrCreatePendingKeyLocked()
+        var all = try readManifestLocked()
+        if let idx = all.firstIndex(where: { $0.id == id }) {
+            all[idx].checkpointedSegmentCount = checkpointedSegmentCount
+            try writeManifestLocked(all, keyData: keyData)
+        }
+    }
+
+    public func removeRecord(id: UUID) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let keyData = try loadOrCreatePendingKeyLocked()
+        var all = try readManifestLocked()
+        if let idx = all.firstIndex(where: { $0.id == id }) {
+            let rec = all.remove(at: idx)
+            try? fm.removeItem(at: directoryURL.appendingPathComponent(rec.encryptedAudioFilename))
+            try writeManifestLocked(all, keyData: keyData)
+        }
+    }
+
+    private func readManifestLocked() throws -> [PendingAudioRecord] {
+        guard fm.fileExists(atPath: manifestURL.path) else { return [] }
+        let keyData = try loadOrCreatePendingKeyLocked()
+        let sealed = try Data(contentsOf: manifestURL)
+        let plain = try AesGcmBox.open(sealed, keyData: keyData)
+        return try JSONDecoder().decode([PendingAudioRecord].self, from: plain)
+    }
+
+    private func writeManifestLocked(_ records: [PendingAudioRecord], keyData: Data) throws {
+        let encoded = try JSONEncoder().encode(records)
+        let sealed = try AesGcmBox.seal(encoded, keyData: keyData)
+        try ProtectedFileSystem.writeProtected(sealed, to: manifestURL, protection: .classCUntilFirstUserAuth)
+    }
+}
+
+public protocol OnDeviceSpeechTranscriber: Sendable {
+    var producerId: String { get }
+    func transcribe(aacData: Data, durationMs: Int64) async throws -> [Segment]
+}
+
+/// Uses Apple on-device Speech recognition (`requiresOnDeviceRecognition = true`) when authorized and installed,
+/// never transmitting audio off-device.
+public final class AppleOnDeviceSpeechTranscriber: OnDeviceSpeechTranscriber {
+    public let producerId = "apple-speech-ondevice"
+
+    public init() {}
+
+    public func transcribe(aacData: Data, durationMs: Int64) async throws -> [Segment] {
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-IN")) ?? SFSpeechRecognizer(),
+              recognizer.isAvailable,
+              recognizer.supportsOnDeviceRecognition else {
+            return [
+                Segment(
+                    order: 1,
+                    text: "[Captured \(max(durationMs / 1000, 1))s audio — provision local speech model pack or edit transcript]",
+                    provenance: .localAsr,
+                    producer: "\(producerId)-unprovisioned",
+                    startMs: 0,
+                    endMs: max(durationMs, 1_000)
+                )
+            ]
+        }
+
+        let tempFormat = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = false
+
+        if let pcm = Self.decodeAACInMemoryToPCM(aacData: aacData, outputFormat: tempFormat) {
+            request.append(pcm)
+        }
+        request.endAudio()
+
+        return try await withCheckedThrowingContinuation { continuation in
+            var resumed = false
+            let prod = self.producerId
+            recognizer.recognitionTask(with: request) { result, error in
+                guard !resumed else { return }
+                if let error {
+                    resumed = true
+                    continuation.resume(returning: [
+                        Segment(
+                            order: 1,
+                            text: "[On-device ASR unavailable (\(error.localizedDescription))]",
+                            provenance: .localAsr,
+                            producer: prod,
+                            startMs: 0,
+                            endMs: max(durationMs, 1_000)
+                        )
+                    ])
+                    return
+                }
+                if let result, result.isFinal {
+                    resumed = true
+                    let segs: [Segment] = result.bestTranscription.segments.enumerated().map { idx, s in
+                        let start = Int64(s.timestamp * 1000.0)
+                        let end = Int64((s.timestamp + s.duration) * 1000.0)
+                        return Segment(
+                            order: Int64(idx + 1),
+                            text: s.substring,
+                            provenance: .localAsr,
+                            producer: prod,
+                            startMs: start,
+                            endMs: max(end, start + 100)
+                        )
+                    }
+                    if segs.isEmpty {
+                        let fallback = result.bestTranscription.formattedString.isEmpty ? "[No speech detected]" : result.bestTranscription.formattedString
+                        continuation.resume(returning: [
+                            Segment(order: 1, text: fallback, provenance: .localAsr, producer: prod, startMs: 0, endMs: max(durationMs, 1_000))
+                        ])
+                    } else {
+                        continuation.resume(returning: segs)
+                    }
+                }
+            }
+        }
+    }
+
+    private final class InMemoryAudioBlob {
+        let data: Data
+        init(_ data: Data) { self.data = data }
+    }
+
+    private static func decodeAACInMemoryToPCM(aacData: Data, outputFormat: AVAudioFormat) -> AVAudioPCMBuffer? {
+        guard !aacData.isEmpty else { return nil }
+        let blob = InMemoryAudioBlob(aacData)
+        let unmanaged = Unmanaged.passUnretained(blob)
+
+        let readProc: AudioFile_ReadProc = { clientData, position, requestCount, buffer, actualCount in
+            let b = Unmanaged<InMemoryAudioBlob>.fromOpaque(clientData).takeUnretainedValue()
+            let pos = Int(position)
+            guard pos >= 0, pos < b.data.count else {
+                actualCount.pointee = 0
+                return noErr
+            }
+            let available = min(Int(requestCount), b.data.count - pos)
+            b.data.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), from: pos..<(pos + available))
+            actualCount.pointee = UInt32(available)
+            return noErr
+        }
+        let getSizeProc: AudioFile_GetSizeProc = { clientData in
+            let b = Unmanaged<InMemoryAudioBlob>.fromOpaque(clientData).takeUnretainedValue()
+            return Int64(b.data.count)
+        }
+
+        var audioFileID: AudioFileID?
+        let openStatus = AudioFileOpenWithCallbacks(
+            unmanaged.toOpaque(),
+            readProc,
+            nil,
+            getSizeProc,
+            nil,
+            0,
+            &audioFileID
+        )
+        guard openStatus == noErr, let fileID = audioFileID else { return nil }
+        defer { AudioFileClose(fileID) }
+
+        var extFile: ExtAudioFileRef?
+        guard ExtAudioFileWrapAudioFileID(fileID, false, &extFile) == noErr, let ext = extFile else { return nil }
+        defer { ExtAudioFileDispose(ext) }
+
+        var clientDesc = outputFormat.streamDescription.pointee
+        guard ExtAudioFileSetProperty(
+            ext,
+            kExtAudioFileProperty_ClientDataFormat,
+            UInt32(MemoryLayout<AudioStreamBasicDescription>.size),
+            &clientDesc
+        ) == noErr else { return nil }
+
+        let chunkFrames: AVAudioFrameCount = 8_192
+        var collectedSamples: [Float] = []
+        while true {
+            guard let chunkBuf = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: chunkFrames) else { break }
+            var numFrames = chunkFrames
+            let status = ExtAudioFileRead(ext, &numFrames, chunkBuf.mutableAudioBufferList)
+            if status != noErr || numFrames == 0 { break }
+            chunkBuf.frameLength = numFrames
+            if let ptr = chunkBuf.floatChannelData?[0] {
+                collectedSamples.append(contentsOf: UnsafeBufferPointer(start: ptr, count: Int(numFrames)))
+            }
+        }
+        guard !collectedSamples.isEmpty,
+              let finalBuf = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: AVAudioFrameCount(collectedSamples.count)),
+              let dst = finalBuf.floatChannelData?[0] else { return nil }
+        collectedSamples.withUnsafeBufferPointer { src in
+            dst.update(from: src.baseAddress!, count: src.count)
+        }
+        finalBuf.frameLength = AVAudioFrameCount(collectedSamples.count)
+        return finalBuf
+    }
+}
+
+public struct PowerThermalEligibility: Equatable, Sendable {
+    public var isOnExternalPower: Bool
+    public var isLowPowerModeEnabled: Bool
+    public var thermalState: ProcessInfo.ThermalState
+
+    public init(isOnExternalPower: Bool, isLowPowerModeEnabled: Bool, thermalState: ProcessInfo.ThermalState) {
+        self.isOnExternalPower = isOnExternalPower
+        self.isLowPowerModeEnabled = isLowPowerModeEnabled
+        self.thermalState = thermalState
+    }
+
+    public var canRunAutomaticInference: Bool {
+        guard isOnExternalPower, !isLowPowerModeEnabled else { return false }
+        switch thermalState {
+        case .nominal, .fair:
+            return true
+        case .serious, .critical:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+}
+
+/// Shared observable workspace coordinator for `PhoneMemoryMac` and `PhoneMemoryiOS`.
+@MainActor
+public final class MemoryWorkspaceModel: ObservableObject {
+    @Published public private(set) var sources: [Source] = []
+    @Published public private(set) var pendingRecords: [PendingAudioRecord] = []
+    @Published public private(set) var episodes: [Episode] = []
+    @Published public private(set) var episodeCards: [EpisodeCard] = []
+    @Published public private(set) var todayDigest: DailyDigest?
+    @Published public private(set) var isVaultLocked: Bool = false
+    @Published public private(set) var isProcessingNow: Bool = false
+    @Published public var statusBanner: String?
+    @Published public var lastProviderError: ProviderFailure?
+    @Published public var lastAnswer: TimeWindowAnswer?
+    @Published public var searchHits: [RecallHit] = []
+
+    // Capture configuration
+    @Published public var captureMode: CaptureMode = .dictaphone
+    @Published public var dictaphonePolicy: DictaphoneProcessPolicy = .onStop
+    @Published public var rollingBufferPolicy: RollingBufferPolicy = .hours24
+
+    // Provider configuration
+    @Published public var providerSettings: ProviderSettings = ProviderSettings(offlineOnly: true)
+
+    public let vault: EncryptedVault
+    public let pendingStore: PendingCaptureStore
+    public let forgetStore: ForgetMarkerStore
+    public let index: MemoryIndex
+    public let credentialStore: CloudCredentialStore
+    public let audioPlayer = DecryptingAudioPlayer()
+    private let coordinator: RecallCoordinator
+    private let transcriber: OnDeviceSpeechTranscriber
+    private var foregroundProcessTask: Task<Void, Never>?
+    private var importedPayloadHashesBySource: [UUID: Data] = [:]
+
+    private final class OfflineBox: @unchecked Sendable {
+        var value: Bool
+        init(value: Bool) { self.value = value }
+    }
+    private let offlineBox: OfflineBox
+    private let settingsFileURL: URL
+
+    public init(
+        baseDirectoryURL: URL,
+        keyStore: KeyMaterialStore,
+        credentialStore: CloudCredentialStore,
+        transcriber: OnDeviceSpeechTranscriber = AppleOnDeviceSpeechTranscriber()
+    ) throws {
+        let vaultDir = baseDirectoryURL.appendingPathComponent("vault", isDirectory: true)
+        let pendingDir = baseDirectoryURL.appendingPathComponent("pending", isDirectory: true)
+        let indexDir = baseDirectoryURL.appendingPathComponent("index", isDirectory: true)
+        try ProtectedFileSystem.prepareDirectory(baseDirectoryURL)
+        try ProtectedFileSystem.prepareDirectory(indexDir)
+
+        let vaultIndexKeyProvider: @Sendable () throws -> Data = {
+            if let existing = try keyStore.loadKey(account: "index.master.key", tier: .vaultUnlockedOnly) {
+                return existing
+            }
+            let created = AesGcmBox.generateKeyData()
+            try keyStore.saveKey(created, account: "index.master.key", tier: .vaultUnlockedOnly)
+            return created
+        }
+
+        let forget = ForgetMarkerStore(
+            fileURL: vaultDir.appendingPathComponent("forget.markers.enc"),
+            keyProvider: vaultIndexKeyProvider
+        )
+        self.forgetStore = forget
+        self.vault = try EncryptedVault(directory: vaultDir, keyStore: keyStore)
+        self.pendingStore = try PendingCaptureStore(directoryURL: pendingDir, keyStore: keyStore)
+        self.index = MemoryIndex(
+            encryptedFileURL: indexDir.appendingPathComponent("memory.index.enc"),
+            keyProvider: vaultIndexKeyProvider
+        )
+        self.credentialStore = credentialStore
+        self.transcriber = transcriber
+
+        let settingsURL = baseDirectoryURL.appendingPathComponent("provider.settings.json")
+        let loadedSettings: ProviderSettings
+        if let data = try? Data(contentsOf: settingsURL),
+           let decoded = try? JSONDecoder().decode(ProviderSettings.self, from: data) {
+            loadedSettings = decoded
+        } else {
+            loadedSettings = ProviderSettings(offlineOnly: true)
+        }
+        self.providerSettings = loadedSettings
+
+        let offlineBox = OfflineBox(value: loadedSettings.offlineOnly)
+        self.offlineBox = offlineBox
+        let cloud = CloudMemoryProvider(credentials: credentialStore) { offlineBox.value }
+        self.coordinator = RecallCoordinator(
+            index: index,
+            localProvider: LocalMemoryProvider(),
+            cloudProvider: cloud,
+            settings: loadedSettings
+        )
+        self.settingsFileURL = settingsURL
+        refreshAll()
+    }
+
+    public func refreshAll(nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+        pendingRecords = (try? pendingStore.listRecords()) ?? []
+        do {
+            _ = try vault.unlockAndLoad()
+            _ = try vault.enforceRollingBufferExpiry(nowMs: nowMs)
+            let loaded = try vault.sources()
+            isVaultLocked = false
+            sources = loaded
+            try index.open()
+            try index.syncSources(loaded)
+            rebuildDerivedLayers(nowMs: nowMs)
+        } catch VaultError.locked, VaultError.keyUnavailable {
+            isVaultLocked = true
+        } catch {
+            statusBanner = error.localizedDescription
+        }
+    }
+
+    public func handleVaultLockTransition(locked: Bool) {
+        if locked {
+            audioPlayer.stop()
+            vault.lock()
+            index.lock()
+            isVaultLocked = true
+            sources = []
+            episodes = []
+            episodeCards = []
+            todayDigest = nil
+            searchHits = []
+        } else {
+            refreshAll()
+        }
+    }
+
+    public func saveTypedNote(_ rawText: String) throws {
+        let trimmed = rawText.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw VaultError.corruptedRecord("There is no text to save.") }
+        guard trimmed.utf8.count <= kMaxTextBytes else { throw VaultError.corruptedRecord("Text must fit in 16 KiB.") }
+        let src = Source(
+            createdAt: Int64(Date().timeIntervalSince1970 * 1000),
+            origin: .note,
+            text: trimmed
+        )
+        try vault.saveSource(src)
+        refreshAll()
+    }
+
+    public func importFile(from url: URL, allowForgottenReimport: Bool = false) throws {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+
+        let data = try Data(contentsOf: url)
+        let ext = url.pathExtension.lowercased()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        try forgetStore.checkCanImport(data, allowForgottenReimport: allowForgottenReimport)
+
+        if ["m4a", "aac", "wav", "mp3", "caf"].contains(ext) {
+            let cov = Coverage(phase: .stopped, sample: Int64(kSampleRate), lastAt: nowMs, speechSamples: Int64(kSampleRate), mode: .dictaphone)
+            let rec = try pendingStore.enqueueAudio(
+                aacData: data,
+                createdAtMs: nowMs,
+                mode: .dictaphone,
+                processPolicy: .onStop,
+                bufferPolicy: .off,
+                coverage: cov,
+                bookmarks: [],
+                durationMs: 1_000,
+                samplesCount: kSampleRate
+            )
+            importedPayloadHashesBySource[rec.id] = data
+            pendingRecords = (try? pendingStore.listRecords()) ?? []
+            startForegroundProcessNow()
+            return
+        }
+
+        guard data.count <= kMaxTextBytes else {
+            throw VaultError.corruptedRecord("Import is larger than 16 KiB.")
+        }
+        guard let decoded = String(data: data, encoding: .utf8) else {
+            throw VaultError.corruptedRecord("Choose plain UTF-8 text, not a binary document.")
+        }
+        let cleaned = decoded.replacingOccurrences(of: "\u{FEFF}", with: "").replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
+            throw VaultError.corruptedRecord("Selected text file is empty.")
+        }
+        let src = Source(
+            createdAt: nowMs,
+            origin: .import,
+            text: cleaned
+        )
+        importedPayloadHashesBySource[src.id] = data
+        try vault.saveSource(src)
+        refreshAll()
+    }
+
+    public func enqueueCompletedCapture(
+        aacData: Data,
+        createdAtMs: Int64,
+        mode: CaptureMode,
+        processPolicy: DictaphoneProcessPolicy,
+        bufferPolicy: RollingBufferPolicy,
+        coverage: Coverage,
+        shouldProcessImmediately: Bool
+    ) throws {
+        let durationMs = max(coverage.sample * 1000 / Int64(kSampleRate), 1_000)
+        let sourceId = UUID()
+        let finalizedBookmarks = coverage.pendingBookmarks.map { pb in
+            Bookmark(
+                id: pb.id,
+                sourceId: sourceId,
+                atMs: pb.atMs,
+                sample: pb.sample,
+                createdAt: pb.createdAt,
+                note: pb.note
+            )
+        }
+        _ = try pendingStore.enqueueAudio(
+            aacData: aacData,
+            createdAtMs: createdAtMs,
+            mode: mode,
+            processPolicy: processPolicy,
+            bufferPolicy: bufferPolicy,
+            coverage: coverage,
+            bookmarks: finalizedBookmarks,
+            durationMs: durationMs,
+            samplesCount: max(Int(coverage.sample), kSampleRate)
+        )
+        pendingRecords = (try? pendingStore.listRecords()) ?? []
+        if shouldProcessImmediately {
+            startForegroundProcessNow()
+        }
+    }
+
+    public func startForegroundProcessNow(forceLocalForThisRun: Bool = false) {
+        foregroundProcessTask?.cancel()
+        isProcessingNow = true
+        lastProviderError = nil
+        let pending = pendingStore
+        let transcriber = self.transcriber
+        foregroundProcessTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.isProcessingNow = false }
+            await self.drainPendingQueue(
+                pendingStore: pending,
+                transcriber: transcriber,
+                forceLocalOverride: forceLocalForThisRun,
+                eligibilityCheck: { true }
+            )
+        }
+    }
+
+    public func cancelForegroundProcessNow() {
+        foregroundProcessTask?.cancel()
+        foregroundProcessTask = nil
+        isProcessingNow = false
+        statusBanner = "Foreground processing cancelled; remaining audio stays queued."
+    }
+
+    public func runAutomaticChargingPass(eligibility: @MainActor () -> PowerThermalEligibility) async {
+        guard eligibility().canRunAutomaticInference else { return }
+        await drainPendingQueue(
+            pendingStore: pendingStore,
+            transcriber: transcriber,
+            forceLocalOverride: false,
+            eligibilityCheck: { eligibility().canRunAutomaticInference }
+        )
+    }
+
+    private func drainPendingQueue(
+        pendingStore: PendingCaptureStore,
+        transcriber: OnDeviceSpeechTranscriber,
+        forceLocalOverride: Bool,
+        eligibilityCheck: @MainActor () -> Bool
+    ) async {
+        let records = (try? pendingStore.listRecords()) ?? []
+        for rec in records {
+            if Task.isCancelled || !eligibilityCheck() {
+                statusBanner = "Processing checkpointed; remaining pending audio preserved."
+                break
+            }
+            do {
+                let aacData = try pendingStore.decryptPendingAudio(for: rec)
+                let chosenAsr: ProviderKind = forceLocalOverride ? .local : providerSettings.provider(for: .speechAsr)
+                let segs: [Segment]
+                if chosenAsr == .cloud {
+                    let cloudOutcome = coordinator.cloudProvider.transcribeAudio(
+                        audioBytes: aacData,
+                        codec: "mp4a-latm",
+                        sampleRate: kSampleRate,
+                        durationSeconds: max(rec.durationMs / 1000, 1),
+                        config: providerSettings.cloudConfigs[.speechAsr],
+                        deviceUnlocked: !isVaultLocked,
+                        allowLockedCloudAsr: providerSettings.allowLockedCloudAsr
+                    )
+                    switch cloudOutcome {
+                    case .success(let cloudSegs, let badge, _):
+                        segs = cloudSegs
+                        statusBanner = badge
+                    case .failure(let err):
+                        // Zero silent fallback: keep pending audio queued and surface explicit error
+                        lastProviderError = err
+                        statusBanner = err.message
+                        return
+                    }
+                } else {
+                    segs = try await transcriber.transcribe(aacData: aacData, durationMs: rec.durationMs)
+                }
+                if Task.isCancelled || !eligibilityCheck() {
+                    try? pendingStore.updateCheckpoint(id: rec.id, checkpointedSegmentCount: segs.count)
+                    break
+                }
+
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                let origin: Origin = (rec.mode == .dictaphone) ? .dictaphone : .listening
+                var retainedChunks: [RetainedAudioChunk] = []
+                let sourceId = rec.id
+                let mappedBookmarks = rec.bookmarks.map { b in
+                    Bookmark(id: b.id, sourceId: sourceId, atMs: b.atMs, sample: b.sample, createdAt: b.createdAt, note: b.note)
+                }
+
+                if rec.mode == .dictaphone {
+                    let chunk = RetainedAudioChunk(
+                        sequence: 1,
+                        startMs: 0,
+                        endMs: rec.durationMs,
+                        samples: rec.samplesCount,
+                        codec: rec.audioCodec,
+                        bitrateBps: rec.bitrateBps,
+                        capturedAtMs: rec.createdAtMs + rec.durationMs,
+                        retention: .dictaphoneKept,
+                        expiresAtMs: nil,
+                        bytes: Int64(aacData.count),
+                        state: .available
+                    )
+                    if !isVaultLocked {
+                        try vault.storeRetainedAudio(sourceId: sourceId, sequence: 1, audioBytes: aacData)
+                        retainedChunks = [chunk]
+                    }
+                } else if let retentionWindowMs = rec.bufferPolicy.durationMs {
+                    let capturedEnd = rec.createdAtMs + rec.durationMs
+                    let chunk = RetainedAudioChunk(
+                        sequence: 1,
+                        startMs: 0,
+                        endMs: rec.durationMs,
+                        samples: rec.samplesCount,
+                        codec: rec.audioCodec,
+                        bitrateBps: rec.bitrateBps,
+                        capturedAtMs: capturedEnd,
+                        retention: .companionRolling,
+                        expiresAtMs: capturedEnd + retentionWindowMs,
+                        bytes: Int64(aacData.count),
+                        state: .available
+                    )
+                    if !isVaultLocked {
+                        try vault.storeRetainedAudio(sourceId: sourceId, sequence: 1, audioBytes: aacData)
+                        retainedChunks = [chunk]
+                    }
+                }
+
+                var cov = rec.coverage
+                cov.pendingBookmarks = []
+                let builtSource = Source(
+                    id: sourceId,
+                    createdAt: rec.createdAtMs,
+                    origin: origin,
+                    revision: 1,
+                    segments: segs,
+                    coverage: cov,
+                    bookmarks: mappedBookmarks,
+                    retainedAudio: retainedChunks
+                )
+
+                if isVaultLocked {
+                    try vault.stageSourceWhileLocked(builtSource)
+                } else {
+                    try vault.saveSource(builtSource)
+                }
+                try pendingStore.removeRecord(id: rec.id)
+                refreshAll(nowMs: nowMs)
+            } catch {
+                statusBanner = "Pending transcription deferred: \(error.localizedDescription)"
+                break
+            }
+        }
+    }
+
+    public func correctSegment(sourceId: UUID, segmentId: UUID, newText: String) throws {
+        _ = try vault.correctSegment(sourceId: sourceId, segmentId: segmentId, newText: newText)
+        coordinator.clearDerivedCaches()
+        refreshAll()
+        if let prev = lastAnswer {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let map = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
+            let allCitations = prev.claims.flatMap(\.citations)
+            let anyInvalid = allCitations.contains { c in
+                CitationVerifier.verify(span: c.span, sourcesById: map, window: prev.coverage.window, nowMs: nowMs) == nil
+            }
+            if anyInvalid {
+                lastAnswer = nil
+                statusBanner = "Source corrected; stale answer citations invalidated."
+            }
+        }
+    }
+
+    public func deleteAudioOnly(sourceId: UUID) throws {
+        audioPlayer.stop()
+        _ = try vault.deleteRetainedAudioOnly(sourceId)
+        refreshAll()
+    }
+
+    public func forgetSource(id: UUID) throws {
+        audioPlayer.stop()
+        if let rawImported = importedPayloadHashesBySource.removeValue(forKey: id) {
+            try? forgetStore.recordForgottenImport(rawImported)
+        }
+        try vault.forgetSource(id)
+        try index.removeSource(id)
+        coordinator.clearDerivedCaches()
+        lastAnswer = nil
+        refreshAll()
+    }
+
+    public func runSearch(query: String) {
+        guard !isVaultLocked else { return }
+        let byId = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
+        searchHits = (try? index.search(query: query, sourcesById: byId, options: RecallSearchOptions(useEmbeddings: true, limit: 10))) ?? []
+    }
+
+    public func askQuestion(_ question: String, windowKind: TimeWindowKind, forceLocalThisRequest: Bool = false) {
+        lastProviderError = nil
+        let pendingItems = pendingRecords.map { $0.asPendingAudioItem() }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let spec = TimeWindowSpec(kind: windowKind, timeZone: .current)
+        let outcome = coordinator.ask(
+            question: question,
+            windowSpec: spec,
+            sources: sources,
+            pendingItems: pendingItems,
+            nowMs: nowMs,
+            deviceUnlocked: !isVaultLocked,
+            useEmbeddings: true,
+            oneShotLocalOverride: forceLocalThisRequest
+        )
+        switch outcome {
+        case .success(let ans, _, _):
+            lastAnswer = ans
+        case .failure(let err):
+            lastAnswer = nil
+            lastProviderError = err
+        }
+    }
+
+    public func updateProviderSettings(_ updated: ProviderSettings) {
+        providerSettings = updated
+        offlineBox.value = updated.offlineOnly
+        coordinator.updateSettings(updated)
+        if let data = try? JSONEncoder().encode(updated) {
+            try? ProtectedFileSystem.writeProtected(data, to: settingsFileURL, protection: .classCUntilFirstUserAuth)
+        }
+        rebuildDerivedLayers(nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+    }
+
+    public func playSourceAudio(source: Source, offsetMs: Int64) {
+        do {
+            try audioPlayer.play(source: source, vault: vault, offsetMs: offsetMs)
+            statusBanner = nil
+        } catch {
+            statusBanner = error.localizedDescription
+        }
+    }
+
+    private func rebuildDerivedLayers(nowMs: Int64) {
+        let zone = TimeZone.current
+        self.episodes = sources.flatMap { deriveEpisodes(source: $0, timeZone: zone) }
+        self.episodeCards = sources.flatMap { coordinator.ensureEpisodeCards(source: $0, timeZone: zone) }
+        let todayKey = LocalDateFormatting.localDayString(epochMs: nowMs, timeZone: zone)
+        if case .success(let digest, _, _) = coordinator.localProvider.buildDailyDigest(localDay: todayKey, timeZone: zone, sources: sources) {
+            self.todayDigest = digest
+        } else {
+            self.todayDigest = nil
+        }
+    }
+}

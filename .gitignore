@@ -33,3 +33,18 @@ Thumbs.db
 *.db
 *.db-*
 __pycache__/
+
+# Apple / SwiftPM / Xcode local artifacts
+.build/
+**/.build/
+.swiftpm/
+**/.swiftpm/
+DerivedData/
+**/DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.ipa
+*.dSYM.zip
+*.xcarchive
+

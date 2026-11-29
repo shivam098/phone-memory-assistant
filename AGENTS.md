@@ -13,19 +13,33 @@ Start here for coding agents and new contributors on any machine.
 
 ## Current state
 
-- **Built (Android prototype, not a release):** `core/` (`:core`, Kotlin/JVM,
-  unit tests in `core/src/test`) and `app/` (`:app`, Compose). It covers notes,
-  UTF-8 imports, literal search and Forget, plus user-started Companion-style
-  listening with loudness and Silero VAD gating into encrypted FLAC chunks.
-  Charging-time local ASR also runs while locked after first unlock, sealing
-  results for an unlock-time merge. Also present: `docs/` and `tools/fetch-models.mjs`.
-- **Specified, not built:** Dictaphone mode, bookmarks, retained playback audio,
-  the rolling buffer, episodes, Episode Cards, Daily Digests, time-window
-  questions, the FTS5, cross-script and embedding index, and cloud providers.
-- **Planned layout:** `spec/fixtures/`, `apple/MemoryCore`,
-  `apple/PhoneMemoryiOS`, `apple/PhoneMemoryMac` and `windows/`. Create each only
-  when its delivery step starts. Keep `:core` and `:app` at their paths.
-- No R1 gate is verified and nothing has been validated on a handset. Mark a gate
+- **Built in source (not a production release; handset/device gates unverified):**
+  - `spec/fixtures/`: shared cross-platform JSON conformance suites (Unicode
+    scalar `EvidenceSpan`s, Devanagari/Hinglish cross-script vectors, time-window
+    & midnight episode vectors, coverage arithmetic, Episode Cards / Q&A /
+    correction / Forget invalidation, and cloud payload minimization).
+  - `core/` (`:core`, Kotlin/JVM) and `app/` (`:app`, Compose, `offline` default
+    flavor with `INTERNET` stripped + `cloud` BYOK flavor): notes, UTF-8 imports,
+    Dictaphone mode (continuous capture, live bookmarks + notes, encrypted
+    playable AAC retention with timestamp jump, Process on Stop vs On Charge),
+    Companion mode (loudness + Silero VAD, 5-minute episode splitting,
+    Off/24h/3d/7d rolling buffer with automatic expiry, locked charging ASR
+    sealed for unlock merge), SQLCipher/SQLite FTS5 + Hinglish + local embedding
+    hybrid recall, Episode Cards, Daily Digests, 1d/7d Time-Window Q&A with
+    verified `EvidenceSpan` citations, `LocalProvider`, and BYOK `CloudProvider`
+    (`Offline Only`, egress badges, zero silent fallback).
+  - `apple/MemoryCore` (Swift 6 package passing `spec/fixtures/`),
+    `apple/PhoneMemoryMac` (menu-bar + Notebook macOS app with `AVAudioEngine`,
+    sleep/lock/route pause, `IOKit.ps` charging/thermal monitor, in-memory
+    decrypting playback, and sandbox entitlements), and `apple/PhoneMemoryiOS`
+    (iOS app with `AVAudioSession(.record)` only while active, lock-screen
+    Pause/Stop/Bookmark controls, call/route pause without auto-resume,
+    `BGProcessingTask` external-power queue, and Class A/B/C protection).
+  - Also present: `docs/` and `tools/fetch-models.mjs`.
+- **Planned layout:** `windows/` (Step 5: .NET 10 / WinUI 3 passing
+  `spec/fixtures/`). Keep `:core` and `:app` at their paths.
+- **Verification status:** No R1 hardware gate is verified yet — neither the
+  OnePlus 8T (Step 1) nor a physical iPhone has been attached. Mark a gate
   verified only with a passing run on a named build, device and OS.
 
 ## Delivery order
@@ -72,13 +86,16 @@ Android needs JDK 17, SDK Platform 35 and Build Tools 35.0.0, with
 use `gradlew.bat`. `:core:test` needs no Android SDK and is the quickest check.
 
 ```shell
-./gradlew :core:test :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
-./gradlew :app:connectedDebugAndroidTest   # with a test phone attached
-node tools/fetch-models.mjs speech         # Node.js 20+; also: text
+./gradlew :core:test :app:lintOfflineDebug :app:assembleOfflineDebug :app:assembleOfflineDebugAndroidTest
+./gradlew :app:lintCloudDebug :app:assembleCloudDebug
+./gradlew :app:connectedOfflineDebugAndroidTest   # with a test phone attached
+node tools/fetch-models.mjs speech                # Node.js 20+; also: text
 ```
 
-- **Apple (macOS only, once `apple/` exists):** `swift test` in
-  `apple/MemoryCore`; use Xcode for the apps.
+- **Apple (macOS with Xcode):** `(cd apple/MemoryCore && swift test)` and
+  `xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`
+  (plus `-scheme PhoneMemoryiOS -destination 'generic/platform=iOS'`); regenerate
+  the project from `apple/project.yml` with `xcodegen` if target files change.
 - **Windows (once `windows/` exists):** `dotnet test` with the .NET 10 SDK;
   use Visual Studio for WinUI 3.
 - Every port's unit tests run the shared `spec/fixtures/` vectors.

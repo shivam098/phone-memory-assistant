@@ -9,14 +9,19 @@ capture modes, memory layers, time-window questions, pluggable local and cloud
 intelligence, native adapter guidance, the repository layout and release tests
 for Android, iOS, macOS and Windows.
 
-**Status:** The Android test prototype is published here as source, not as a
-production release. It implements notes, imports, literal search and
-Companion-style listening with overnight transcription. Dictaphone mode,
-retained audio, episodes, digests, time-window questions and cloud providers
-are specified but not built. Its speech and text models are imported
-separately. OnePlus 8T validation is pending, including battery use and
-recognition quality in Hindi, English and mixed Hinglish. Early desktop speech
-tests misrecognized Hindi and code-switched clips.
+**Status:** Source implementation of Spec 0.5 Steps 2–4, not a production
+release. Android (`core/`, `app/`) and Apple (`apple/MemoryCore`,
+`apple/PhoneMemoryMac`, `apple/PhoneMemoryiOS`) implement Dictaphone and
+Companion capture modes, bookmarks, encrypted playable and rolling-buffer audio,
+encrypted SQLite FTS5 + Hinglish cross-script + local embedding recall, Episode
+Cards, Daily Digests, 1-day/7-day time-window Q&A with verified `EvidenceSpan`
+citations, and pluggable `LocalProvider` + BYOK `CloudProvider` (`Offline Only`,
+egress badges, zero silent fallback), verified in unit tests against shared
+`spec/fixtures/` JSON vectors. Speech and text model weights are imported
+separately. **Physical handset and device gates remain unverified**: OnePlus 8T
+validation (Step 1), physical iPhone validation, signed macOS distribution
+validation, battery measurements and Hindi/English/Hinglish recognition quality
+have not been run on attached hardware yet.
 
 ## Try the notebook
 
@@ -95,18 +100,30 @@ licenses, limitations and the tests needed before using this for real memories.
 
 ### Build
 
-Use JDK 17, Android SDK Platform 35 and Build Tools 35.0.0. Set `ANDROID_HOME`
-or configure `sdk.dir` in the ignored `local.properties`. The first **build**
-fetches Gradle/dependencies; running the app does not. No NDK build is required.
+**Android (`core/`, `app/`):** Use JDK 17, Android SDK Platform 35 and Build
+Tools 35.0.0. Set `ANDROID_HOME` or configure `sdk.dir` in the ignored
+`local.properties`. The first **build** fetches Gradle/dependencies; running
+the app does not. No NDK build is required.
 
 ```shell
-./gradlew :core:test :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+./gradlew :core:test :app:lintOfflineDebug :app:assembleOfflineDebug :app:assembleOfflineDebugAndroidTest
+./gradlew :app:lintCloudDebug :app:assembleCloudDebug
 ```
 
-Use `gradlew.bat` on Windows. The installable app is
-`app/build/outputs/apk/debug/app-debug.apk` (not the instrumentation APK).
-`:core:test` can run without an Android SDK. The debug build is for synthetic
-test data, not a signed production distribution.
+Use `gradlew.bat` on Windows. The default `offline` flavor strips `INTERNET`
+from the merged manifest (`app/build/outputs/apk/offline/debug/app-offline-debug.apk`);
+the opt-in `cloud` flavor enables BYOK HTTPS endpoints while keeping **Offline
+Only** enabled by default (`app/build/outputs/apk/cloud/debug/app-cloud-debug.apk`).
+`:core:test` can run without an Android SDK. Debug builds are for synthetic
+test data, not signed production distribution.
+
+**Apple (`apple/` on macOS with Xcode):**
+
+```shell
+(cd apple/MemoryCore && swift test)
+xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
+xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryiOS -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+```
 
 ## Product direction
 
@@ -163,9 +180,9 @@ guarantees.
 ## Cross-platform development
 
 Each platform implements the [spec](docs/product-spec.md#cross-platform-repository-and-development)
-natively and runs the same JSON vectors in `spec/fixtures/`. Only `core/`,
-`app/`, `docs/` and `tools/` exist today; `spec/fixtures/`, `apple/` and
-`windows/` are planned.
+natively and runs the same JSON vectors in `spec/fixtures/`. `core/`, `app/`,
+`spec/fixtures/`, `apple/` (`MemoryCore`, `PhoneMemoryMac`, `PhoneMemoryiOS`),
+`docs/` and `tools/` exist in source today; `windows/` is planned for Step 5.
 
 | Target | Develop on | Toolchain | Test on |
 | --- | --- | --- | --- |

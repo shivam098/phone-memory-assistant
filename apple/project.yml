@@ -1,0 +1,53 @@
+name: PhoneMemoryApple
+options:
+  bundleIdPrefix: dev.phonememory
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+
+packages:
+  MemoryCore:
+    path: MemoryCore
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+
+targets:
+  PhoneMemoryMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: PhoneMemoryMac/Sources
+    info:
+      path: PhoneMemoryMac/Info.plist
+    entitlements:
+      path: PhoneMemoryMac/PhoneMemoryMac.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.mac
+        PRODUCT_NAME: PhoneMemoryMac
+        ENABLE_HARDENED_RUNTIME: YES
+    dependencies:
+      - package: MemoryCore
+        product: MemoryCore
+
+  PhoneMemoryiOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: PhoneMemoryiOS/Sources
+    info:
+      path: PhoneMemoryiOS/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.ios
+        PRODUCT_NAME: PhoneMemoryiOS
+        TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - package: MemoryCore
+        product: MemoryCore

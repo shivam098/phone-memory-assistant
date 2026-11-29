@@ -30,18 +30,23 @@ no release date is implied. Each installation is independent. R1 needs no
 wearable, privileged OS access, app account, server of our own or cross-device
 sync.
 
-**Android prototype evidence (unpublished test APK).** The prototype on `main`
-saves typed notes and UTF-8 imports, searches literal text, selects a verbatim
-highlight or abstains, and forgets sources. It runs user-started listening
-sessions through screen lock with a loudness and Silero VAD gate, stores
-encrypted FLAC chunks, and transcribes them on external power, including while
-locked after the first unlock; results are sealed for an unlock-time merge. It
-has no Dictaphone mode, retained playback audio, bookmarks, episodes, Daily
-Digests, time-window questions or cloud providers. In a desktop ASR smoke test,
-one English sentence was correct; the Hindi and code-switched transcripts were
-incorrect. Nothing has been validated on a handset, including the OnePlus 8T.
-All-day capture, overnight transcription, battery use and R1 language and
-insight quality remain unverified.
+**Source implementation status (unverified on physical handsets).** In source,
+`core/` and `app/` implement notes, UTF-8 imports, Dictaphone mode (continuous
+capture, live bookmarks with notes, encrypted playable AAC retention with
+timestamp jump, and Process on Stop vs On Charge), Companion mode (loudness +
+Silero VAD gating, 5-minute quiet-gap episode splitting, Off/24h/3d/7d rolling
+audio buffer with automatic expiry, and locked charging-time ASR sealed for
+unlock-time merge), encrypted SQLite/SQLCipher FTS5 + Hinglish cross-script +
+local embedding retrieval, Episode Cards, Daily Digests, 1-day/7-day time-window
+Q&A with coverage banners and verified `EvidenceSpan` citations, `LocalProvider`,
+and BYOK `CloudProvider` (`Offline Only`, egress badges, zero silent fallback,
+and separate `offline` default vs `cloud` Android flavors). `spec/fixtures/`
+provides shared conformance vectors run by both `:core` and `apple/MemoryCore`,
+and `apple/` includes `MemoryCore`, `PhoneMemoryMac` and `PhoneMemoryiOS`.
+Nothing has been validated on a physical handset yet (neither the OnePlus 8T nor
+a physical iPhone has been attached). All-day capture, overnight transcription,
+battery use, signed macOS distribution checks and R1 language and insight
+quality remain unverified.
 
 Port guides: [Android](#android) · [iOS](#ios) · [macOS](#macos) ·
 [Windows](#windows). All four use the [same release checklist](#release-and-port-conformance-checklist).
@@ -711,9 +716,10 @@ development workflow.
 
 ## Cross-platform repository and development
 
-Only `docs/`, `core/`, `app/` and `tools/` exist today; the rest is the agreed
-layout for new work. `:core` and `:app` keep their paths so Android history and
-scripts keep working.
+`docs/`, `spec/fixtures/`, `core/`, `app/`, `apple/` (`MemoryCore`,
+`PhoneMemoryMac`, `PhoneMemoryiOS`) and `tools/` exist in source today;
+`windows/` remains planned for Step 5. `:core` and `:app` keep their paths so
+Android history and scripts keep working.
 
 ```text
 phone-memory-assistant/

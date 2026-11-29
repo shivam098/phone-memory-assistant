@@ -1,9 +1,14 @@
 # M2: handset acceptance and power measurements
 
-**Status:** buildable Android test milestone. No Android device was attached
-for implementation. Passing JVM tests or compiling a device-test APK does
-not demonstrate a day of capture, handset FLAC support, or useful Hindi ASR.
-Use synthetic or explicitly consented inputs; don't collect private phone data.
+**Status:** buildable Android (`offline` and `cloud` flavors) and Apple
+(`MemoryCore`, `PhoneMemoryMac`, `PhoneMemoryiOS`) source milestones covering
+Spec 0.5 Steps 2–4. **No physical OnePlus 8T or iPhone device was attached
+during implementation (`adb devices` empty); Step 1 handset validation and all
+R1 hardware gates remain unverified.** Passing JVM/Swift unit tests or compiling
+APKs and app bundles does not demonstrate a day of capture, handset codec
+behavior, locked-charging execution on OxygenOS/iOS, or useful Hindi/Hinglish
+ASR. Use synthetic or explicitly consented inputs; don't collect private phone
+data.
 
 ## What dedicated recorders do differently
 
