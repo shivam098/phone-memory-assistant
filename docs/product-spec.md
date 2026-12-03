@@ -435,9 +435,9 @@ and control, and `phonememory://capture?mode=later`.
     and Devanagari. Within a clause, precedence is Later > Reminder > Task >
     Note. A short sentence that refers back changes the item before it ("…
     Add it to my stack"), but "I need to do it" never turns a reminder into a
-    task without an alert. A sentence cut off by Stop, the silence auto-stop or
-    a microphone change ("… at 6 pm. Also, I need to") changes nothing, so what
-    came before is filed as said.
+    task without an alert. A sentence cut off by Stop, the silence auto-stop, a
+    microphone change or the app closing mid-capture ("… at 6 pm. Also, I need
+    to", "… Also, I") changes nothing, so what came before is filed as said.
   - **Automatic** uses Apple Intelligence when it can, otherwise the rules, and
     the card says why, for example: "Apple Intelligence doesn't support Hindi +
     English yet. The rules organizer filed this instead."

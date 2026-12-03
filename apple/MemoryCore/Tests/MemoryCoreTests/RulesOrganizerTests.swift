@@ -169,6 +169,16 @@ final class RulesOrganizerTests: XCTestCase {
         XCTAssertEqual(r.remindAt, d(3, 13, 18))
         XCTAssertEqual(evidence(r, in: text), "Remind me to call mom tomorrow at 6 PM")
 
+        // … or right after "I" (the app killed mid-capture in the tour's test08 filed a note "I").
+        let lone = "Remind me to call mom tomorrow at 6 PM. Also, I"
+        let loneItems = organize(lone)
+        XCTAssertEqual(loneItems.map(\.kind), [.reminder])
+        XCTAssertEqual(loneItems.first.flatMap { evidence($0, in: lone) }, "Remind me to call mom tomorrow at 6 PM")
+        XCTAssertEqual(organize("Doodh lena hai. Aur main").map(\.title), ["Doodh lena"])
+        XCTAssertEqual(organize("दूध लेना है। और मैं").map(\.title), ["दूध लेना"])
+        XCTAssertEqual(organize("I").count, 0)
+        XCTAssertEqual(organize("I love this idea for the app").map(\.kind), [.note])
+
         let later = organize("Add this to my stack: read the paper on transformers. Mujhe")
         XCTAssertEqual(later.map(\.kind), [.later])
 

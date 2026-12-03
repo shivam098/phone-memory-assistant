@@ -287,7 +287,8 @@ public struct RulesOrganizer: Sendable {
         var notes: [String] = []
         /// Token indices of marker words to drop from the title, per kind.
         var markerTokens: Set<Int>
-        /// A lead-in with nothing after it ("Also, I need to"): the capture ended mid-sentence.
+        /// A lead-in or a lone "I" with nothing after it ("Also, I need to", "Also, I"): the capture ended
+        /// mid-sentence.
         var cutOff = false
 
         func candidate(_ ctx: Context, organizer: RulesOrganizer) -> OrganizerCandidate? {
@@ -385,7 +386,9 @@ public struct RulesOrganizer: Sendable {
         }
 
         let titleText = title(kind: kind, content: content, date: date, markers: markers, ctx)
-        let pronounOnly = titleText.isEmpty || keptTokens(kind: kind, content: content, date: date, markers: markers, ctx)
+        let lonePronoun = content.count == 1 && OV.subjectPronouns.contains(t[content.lowerBound].key)
+        let pronounOnly = lonePronoun || titleText.isEmpty
+            || keptTokens(kind: kind, content: content, date: date, markers: markers, ctx)
             .allSatisfy { OV.stopwords.contains(t[$0].key) }
         return [Draft(
             kind: kind,
@@ -400,7 +403,7 @@ public struct RulesOrganizer: Sendable {
             pronounOnly: pronounOnly,
             startsWithPronoun: OV.continuationPronouns.contains(t[content.lowerBound].key),
             markerTokens: markers,
-            cutOff: kind == .task && date == nil && isCutOff(content, ctx)
+            cutOff: lonePronoun || (kind == .task && date == nil && isCutOff(content, ctx))
         )]
     }
 
@@ -800,6 +803,8 @@ enum OV {
     ])
     static let labelJoiners = keys(["is", "that", "hai", "ki", "है", "कि"])
 
+    /// A clause that is only one of these is a sentence cut off after its first word ("Also, I").
+    static let subjectPronouns = keys(["i", "we", "main", "mai", "hum", "मैं", "हम"])
     static let continuationPronouns = keys([
         "it", "it's", "its", "this", "that", "they", "he", "she", "which", "ye", "yeh", "vo", "woh", "wo", "यह", "ये", "वो", "वह"
     ])
