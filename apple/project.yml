@@ -43,6 +43,14 @@ targets:
       - path: PhoneMemoryiOS/Sources
     info:
       path: PhoneMemoryiOS/Info.plist
+      properties:
+        NSMicrophoneUsageDescription: Phone Memory uses the microphone only while you record. Recordings are transcribed on this iPhone unless you turn on a cloud provider.
+        UIBackgroundModes:
+          - audio
+          - processing
+        BGTaskSchedulerPermittedIdentifiers:
+          - dev.phonememory.ios.processing.local
+          - dev.phonememory.ios.processing.cloud
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.ios
