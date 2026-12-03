@@ -194,10 +194,17 @@ final class CaptureOrganizerRunner {
 
     @available(iOS 26.0, *)
     private static func propose(session: LanguageModelSession, transcript: String) async throws -> [ModelProposal] {
+        // The iOS 27 SDK renames `sampling:` to `samplingMode:` (back-deployed to iOS 26) and deprecates the
+        // old name; Xcode 26's SDK has only the old one.
+        #if compiler(>=6.4)
+        let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 900)
+        #else
+        let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: 900)
+        #endif
         let response = try await session.respond(
             to: "Transcript: \(transcript)",
             generating: GeneratedCapture.self,
-            options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 900)
+            options: options
         )
         return response.content.items.map { item in
             let kind: OrganizedItemKind
