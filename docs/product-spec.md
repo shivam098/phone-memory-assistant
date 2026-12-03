@@ -348,7 +348,9 @@ Intelligence, notifications and the access points.
    - `phonememory://capture`.
 
    Launching, unlocking, a notification or granting a permission never starts
-   listening.
+   listening. The first press asks for the microphone and speech recognition;
+   once they are answered, Speak says "Microphone allowed. Tap the microphone
+   again to start." and nothing is recorded until that second press.
 2. **Listening at once.** A haptic, the system microphone indicator and a Live
    Activity (Lock Screen and Dynamic Island) with **Stop** and the latest words
    heard.
@@ -358,7 +360,14 @@ Intelligence, notifications and the access points.
    - the optional silence auto-stop (Off, 2, 3 or 5 seconds; default 3).
 
    A capture ends by itself after 5 minutes. A call or other interruption ends
-   it and keeps what was said; it never resumes by itself.
+   it and keeps what was said; it never resumes by itself. So does a change of
+   microphone, such as a headset plugged in or removed, which stops iOS's audio
+   engine: Speak says "The microphone changed. Capture stopped; what you said so
+   far was kept." and files it, rather than showing Listening while nothing is
+   heard. If the on-device speech engine still hasn't started 15 seconds after
+   Stop, the capture ends with "The on-device speech engine didn't start in
+   time." An engine that starts or fails after that belongs to no capture, so it
+   can't stop or change the next one.
 4. **Organized automatically.** The transcript is saved first, then organized
    into [items](#items-and-reminders). One utterance can give several items.
 5. **Just captured.** Each capture gets a card with:
@@ -607,7 +616,10 @@ scheduled then.
   capture and a kill before unlock. It also presses the **Capture thought**
   control in Control Center over the Lock Screen, with the lock simulated, and
   stops one capture with the control and one with the Live Activity's
-  **Stop**.
+  **Stop**. It checks that allowing the microphone doesn't start listening,
+  and, through DEBUG-only launch arguments, that a microphone change stops and
+  files a capture and that a speech engine starting too late can't stop the
+  next capture.
 - **Speech input.** The Simulator can't run Apple's on-device speech models,
   so a DEBUG-only launch argument replays transcripts produced on the Mac host
   by the same recognizer code.
@@ -621,6 +633,8 @@ scheduled then.
 - the Action button, and the Lock Screen control on a really locked iPhone
   (Data Protection on, Face ID not yet passed) through a background
   `AudioRecordingIntent`;
+- the real microphone and speech-recognition prompts, and a real microphone
+  change (a wired or Bluetooth headset) during a capture;
 - haptics and the Dynamic Island;
 - notification delivery while locked;
 - real Data Protection classes;

@@ -45,6 +45,10 @@ enum CaptureIntentRunner {
         switch result {
         case .started, .alreadyRunning:
             return
+        case .permissionGranted:
+            // Allowing the microphone doesn't start it: the app is on screen and asks for another press.
+            AppServices.shared.router.tab = .speak
+            return
         case .needsForeground(let why), .failed(let why):
             throw CaptureIntentError(message: why)
         }

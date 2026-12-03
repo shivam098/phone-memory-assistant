@@ -11,6 +11,7 @@ import XCTest
 /// - `PM_TRANSCRIPT_REPLAY=1`: replay `<wav>.host-asr.json` transcripts (the Simulator can't run Apple's
 ///   on-device speech models; see `DebugHooks`).
 /// - `PM_LONG_AUDIO_FILES`: a long WAV for `test08`, so the app can be killed mid-capture.
+/// - `PM_LATE_ENGINE_AUDIO_FILES`: WAVs of at least 5 seconds for the second half of `test11`.
 @MainActor
 final class ScreenshotTourTests: XCTestCase {
     private var env: [String: String] { ProcessInfo.processInfo.environment }
@@ -19,7 +20,11 @@ final class ScreenshotTourTests: XCTestCase {
         continueAfterFailure = true
     }
 
-    private func makeApp(audioKey: String = "PM_AUDIO_FILES", simulateLock: Bool = false) -> XCUIApplication {
+    private func makeApp(
+        audioKey: String = "PM_AUDIO_FILES",
+        simulateLock: Bool = false,
+        extraArguments: [String] = []
+    ) -> XCUIApplication {
         let app = XCUIApplication()
         if let audio = env[audioKey], !audio.isEmpty {
             app.launchArguments += ["-PMDebugAudioFile", audio]
@@ -37,6 +42,7 @@ final class ScreenshotTourTests: XCTestCase {
         if env["PM_TRANSCRIPT_REPLAY"] == "1" {
             app.launchArguments += ["-PMDebugTranscriptReplay", "YES"]
         }
+        app.launchArguments += extraArguments
         return app
     }
 
@@ -72,11 +78,22 @@ final class ScreenshotTourTests: XCTestCase {
         button.tap()
         // A fresh install asks for the microphone (and speech recognition) on the first capture.
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        var askedForPermission = false
         for index in 0..<2 where springboard.alerts.firstMatch.waitForExistence(timeout: 3) {
+            askedForPermission = true
             snap(index == 0 ? "01b-first-capture-permission" : "01c-first-capture-permission")
             allowSystemAlert(timeout: 1)
         }
-        XCTAssertTrue(app.descendants(matching: .any)["captureStatusListening"].waitForExistence(timeout: 15))
+        let listening = app.descendants(matching: .any)["captureStatusListening"]
+        if askedForPermission {
+            // Allowing never starts the microphone: the app asks for another press.
+            let pressAgain = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "again to start")).firstMatch
+            XCTAssertTrue(pressAgain.waitForExistence(timeout: 10), "No 'tap again' after allowing")
+            XCTAssertFalse(listening.exists, "Allowing a permission started listening")
+            snap("01d-permission-allowed-press-again")
+            button.tap()
+        }
+        XCTAssertTrue(listening.waitForExistence(timeout: 15))
         sleep(4)
         snap("02-listening-live-transcript")
 
@@ -549,6 +566,57 @@ final class ScreenshotTourTests: XCTestCase {
         }
         XCTAssertTrue(trigger.waitForExistence(timeout: 5), "The capture isn't marked as started from the control")
         snap("107-control-capture-transcript")
+    }
+
+    /// The microphone dies mid-capture (iOS stops the audio engine when the input changes): the capture
+    /// stops at once and files what was heard rather than showing Listening. Then a speech engine that
+    /// started too late (its capture gave up on it after 15 seconds) fails while the next capture is
+    /// listening, and that capture goes on. Run after `test01`, with
+    /// PM_AUDIO_FILES=<wav of 10 s> and PM_LATE_ENGINE_AUDIO_FILES=<wav of 10 s>.
+    func test11_DeadMicrophoneAndLateEngine() {
+        var app = makeApp(extraArguments: ["-PMDebugInputChangeAfter", "4"])
+        launchSettled(app)
+        var button = app.buttons["captureButton"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20))
+        let cards = app.descendants(matching: .any).matching(identifier: "justCapturedCard")
+        var before = cards.count
+        button.tap()
+        var listening = app.descendants(matching: .any)["captureStatusListening"]
+        XCTAssertTrue(listening.waitForExistence(timeout: 15))
+        let changed = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The microphone changed")).firstMatch
+        XCTAssertTrue(changed.waitForExistence(timeout: 15), "The capture didn't stop when the microphone did")
+        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: listening)
+        XCTAssertEqual(XCTWaiter().wait(for: [stopped], timeout: 5), .completed, "Still Listening with a dead microphone")
+        XCTAssertTrue(waitForCount(cards, atLeast: before + 1, timeout: 60), "What was heard before the change wasn't filed")
+        allowSystemAlert(timeout: 2)
+        sleep(1)
+        snap("110-microphone-changed-partial-filed")
+        app.terminate()
+
+        app = makeApp(audioKey: "PM_LATE_ENGINE_AUDIO_FILES", extraArguments: ["-PMDebugLateEngineFailure", "YES"])
+        launchSettled(app)
+        button = app.buttons["captureButton"]
+        listening = app.descendants(matching: .any)["captureStatusListening"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20))
+        button.tap()
+        XCTAssertTrue(listening.waitForExistence(timeout: 15))
+        // The audio ends; the capture waits 15 seconds for its speech engine, then gives up on it.
+        let gaveUp = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "didn't start in time")).firstMatch
+        XCTAssertTrue(gaveUp.waitForExistence(timeout: 60), "The capture didn't give up on its speech engine")
+        snap("111-speech-engine-too-late")
+        before = cards.count
+        button.tap()
+        XCTAssertTrue(listening.waitForExistence(timeout: 15))
+        // The stale engine fails a second after this capture starts listening.
+        sleep(3)
+        let stale = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "started too late")).firstMatch
+        XCTAssertTrue(listening.exists, "A stale engine's failure stopped the next capture")
+        XCTAssertFalse(stale.exists, "A stale engine's failure reached the next capture")
+        snap("112-next-capture-still-listening")
+        XCTAssertTrue(waitForCount(cards, atLeast: before + 1, timeout: 90), "The next capture wasn't filed")
+        XCTAssertFalse(stale.exists, "A stale engine's failure reached the next capture")
+        sleep(1)
+        snap("113-next-capture-filed")
     }
 
     // MARK: - Helpers

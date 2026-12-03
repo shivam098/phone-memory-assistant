@@ -4,9 +4,12 @@ import Foundation
 /// Where capture audio comes from. Buffers are handed to the speech engine as they arrive and are
 /// never written to disk: a spoken thought keeps only its transcript.
 protocol CaptureAudioSource: AnyObject, Sendable {
+    /// `onEnd`: the audio ended (the DEBUG file finished). `onInterrupted`: the input stopped by
+    /// itself, with the reason to show.
     func start(
         onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
-        onEnd: @escaping @Sendable () -> Void
+        onEnd: @escaping @Sendable () -> Void,
+        onInterrupted: @escaping @Sendable (String) -> Void
     ) throws
     func stop()
 }
@@ -27,10 +30,12 @@ enum CaptureAudioError: LocalizedError {
 /// the audio thread without a main-actor isolation check.
 final class MicrophoneAudioSource: CaptureAudioSource, @unchecked Sendable {
     private let engine = AVAudioEngine()
+    private var configurationObserver: NSObjectProtocol?
 
     func start(
         onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
-        onEnd: @escaping @Sendable () -> Void
+        onEnd: @escaping @Sendable () -> Void,
+        onInterrupted: @escaping @Sendable (String) -> Void
     ) throws {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -39,11 +44,29 @@ final class MicrophoneAudioSource: CaptureAudioSource, @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
             onBuffer(buffer)
         }
+        // iOS stops the engine when the input's sample rate or channel count changes (a headset or
+        // another microphone): no more audio arrives, so the capture has to stop.
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { _ in
+            onInterrupted("The microphone changed.")
+        }
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            stop()
+            throw error
+        }
     }
 
     func stop() {
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+            self.configurationObserver = nil
+        }
         engine.inputNode.removeTap(onBus: 0)
         if engine.isRunning {
             engine.stop()
@@ -54,18 +77,23 @@ final class MicrophoneAudioSource: CaptureAudioSource, @unchecked Sendable {
 #if DEBUG
 /// DEBUG only (`-PMDebugAudioFile <path>`): plays a WAV file into the pipeline in real time instead of
 /// the microphone, then ends the capture at the end of the file, as if the user pressed Stop.
+/// With `inputChangeAfter` (`-PMDebugInputChangeAfter <seconds>`), the audio stops after that many
+/// seconds and the source reports a microphone change, as the microphone's engine does.
 final class DebugFileAudioSource: CaptureAudioSource, @unchecked Sendable {
     private let url: URL
+    private let inputChangeAfter: Double?
     private let lock = NSLock()
     private var cancelled = false
 
-    init(url: URL) {
+    init(url: URL, inputChangeAfter: Double? = nil) {
         self.url = url
+        self.inputChangeAfter = inputChangeAfter
     }
 
     func start(
         onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
-        onEnd: @escaping @Sendable () -> Void
+        onEnd: @escaping @Sendable () -> Void,
+        onInterrupted: @escaping @Sendable (String) -> Void
     ) throws {
         let file: AVAudioFile
         do {
@@ -74,6 +102,7 @@ final class DebugFileAudioSource: CaptureAudioSource, @unchecked Sendable {
             throw CaptureAudioError.unreadableFile(error.localizedDescription)
         }
         let box = FileBox(file)
+        let inputChangeAfter = inputChangeAfter
         let thread = Thread { [self] in
             let file = box.file
             let format = file.processingFormat
@@ -88,7 +117,12 @@ final class DebugFileAudioSource: CaptureAudioSource, @unchecked Sendable {
                 }
                 onBuffer(lead)
             }
+            var played: Double = 0
             while !isCancelled {
+                if let inputChangeAfter, played >= inputChangeAfter {
+                    onInterrupted("The microphone changed.")
+                    return
+                }
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk) else { break }
                 do {
                     try file.read(into: buffer, frameCount: chunk)
@@ -97,6 +131,7 @@ final class DebugFileAudioSource: CaptureAudioSource, @unchecked Sendable {
                 }
                 if buffer.frameLength == 0 { break }
                 onBuffer(buffer)
+                played += Double(buffer.frameLength) / format.sampleRate
                 Thread.sleep(forTimeInterval: Double(buffer.frameLength) / format.sampleRate)
             }
             if !isCancelled {

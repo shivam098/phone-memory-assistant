@@ -147,8 +147,9 @@ it plus `Offline`.
 2. On **Speak**, tap the microphone and say, for example: "Remind me to call mom
    tomorrow at 6 pm. I need to buy milk, and add this to my stack: read the
    paper on Transformers." Tap again, or pause for 3 seconds, to stop. The first
-   capture asks for the microphone and speech recognition. On iOS 26, Speak may
-   first offer a one-time **Download speech model**.
+   tap asks for the microphone and speech recognition; after you answer, tap
+   the microphone again to start (allowing never starts listening by itself).
+   On iOS 26, Speak may first offer a one-time **Download speech model**.
 3. **Just captured** lists what was filed: a reminder "Call mom" tomorrow at
    6:00 PM with a notification, a task "Buy milk" in the Inbox, and "Read the
    paper on Transformers" in the Later stack. Tap an item to edit it (notes,

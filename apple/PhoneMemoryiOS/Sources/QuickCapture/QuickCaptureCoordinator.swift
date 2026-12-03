@@ -9,6 +9,8 @@ enum CaptureStartResult: Equatable {
     case alreadyRunning
     /// The microphone (or speech) permission prompt needs the app on screen.
     case needsForeground(String)
+    /// A permission prompt was answered. Granting one never starts the microphone: the next press does.
+    case permissionGranted
     case failed(String)
 }
 
@@ -77,6 +79,10 @@ final class QuickCaptureCoordinator: ObservableObject {
     private var trigger = CaptureTriggerLabel.app
     private var language: CaptureLanguage = .englishIndia
     private var stopRequestedWhileStarting = false
+    /// Which capture a callback belongs to. It changes when a capture starts, when it gives up on a
+    /// speech engine that is starting too slowly, and when it ends, so a late callback (an engine that
+    /// starts or fails after its capture ended, a stale stop) never touches a newer capture.
+    private var generation = 0
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var observers: [NSObjectProtocol] = []
 
@@ -135,6 +141,7 @@ final class QuickCaptureCoordinator: ObservableObject {
         banner = nil
         level = 0
 
+        var askedForMicrophone = false
         switch AVAudioApplication.shared.recordPermission {
         case .granted:
             break
@@ -143,14 +150,26 @@ final class QuickCaptureCoordinator: ObservableObject {
                 phase = .idle
                 return .needsForeground("Phone Memory needs to ask for the microphone first.")
             }
+            askedForMicrophone = true
             guard await AVAudioApplication.requestRecordPermission() else {
                 return fail(LiveSpeechError.microphoneDenied.localizedDescription)
             }
         default:
             return fail(LiveSpeechError.microphoneDenied.localizedDescription)
         }
+        var askedForSpeech = false
+        var speechAllowed = true
         if canPrompt, SFSpeechRecognizer.authorizationStatus() == .notDetermined {
-            _ = await Self.requestSpeechAuthorization()
+            askedForSpeech = true
+            speechAllowed = await Self.requestSpeechAuthorization() == .authorized
+        }
+        // Granting a permission never starts the microphone (AGENTS.md): the user presses again.
+        if askedForMicrophone || askedForSpeech {
+            phase = .idle
+            let answered = askedForMicrophone ? "Microphone allowed."
+                : speechAllowed ? "Speech recognition allowed." : "Speech recognition is off for Phone Memory."
+            banner = CaptureBanner(tone: .info, text: "\(answered) Tap the microphone again to start.")
+            return .permissionGranted
         }
         if stopRequestedWhileStarting {
             phase = .idle
@@ -181,13 +200,18 @@ final class QuickCaptureCoordinator: ObservableObject {
             // DEBUG file input doesn't need the session.
         }
 
+        generation &+= 1
+        let gen = generation
         let relay = CaptureAudioRelay()
         let source = makeAudioSource()
         do {
             try source.start(
                 onBuffer: { buffer in relay.receive(buffer) },
                 onEnd: { [weak self] in
-                    Task { @MainActor in await self?.stop() }
+                    Task { @MainActor in await self?.stop(generation: gen) }
+                },
+                onInterrupted: { [weak self] reason in
+                    Task { @MainActor in self?.audioInputStopped(reason, generation: gen) }
                 }
             )
         } catch {
@@ -208,9 +232,12 @@ final class QuickCaptureCoordinator: ObservableObject {
         filer.beginCapture(sourceId: captureSourceId)
         phase = .listening
         onStateChange?()
+        #if DEBUG
+        DebugHooks.captureListening()
+        #endif
         filer.runner.prewarm(preference: settings.organizer, language: language, listNames: filer.store.lists.map(\.title))
         startTicker()
-        startEngine(relay: relay)
+        startEngine(relay: relay, generation: gen)
         return .started
     }
 
@@ -237,38 +264,53 @@ final class QuickCaptureCoordinator: ObservableObject {
         banner = allowed ? nil : ReminderScheduleOutcome.notAllowed.note.map { CaptureBanner(tone: .warning, text: $0) }
     }
 
-    private func startEngine(relay: CaptureAudioRelay) {
+    private func startEngine(relay: CaptureAudioRelay, generation gen: Int) {
         let language = language
         let onPartial: @Sendable (String) -> Void = { [weak self] text in
             guard let self else { return }
-            Task { @MainActor in self.receivePartial(text) }
+            Task { @MainActor in self.receivePartial(text, generation: gen) }
         }
         engineTask = Task { [weak self] in
             do {
                 let engine = try await Self.makeEngine(language: language, onPartial: onPartial)
+                // Started too late: its capture already ended without it, or a newer one is running.
+                guard let self, self.generation == gen else {
+                    engine.cancel()
+                    return nil
+                }
                 relay.attach(engine)
-                self?.engineLabel = engine.engineLabel
-                self?.engineProducerId = engine.producerId
+                self.engineLabel = engine.engineLabel
+                self.engineProducerId = engine.producerId
                 return engine
             } catch {
-                self?.engineDidFail(error)
+                self?.engineDidFail(error, generation: gen)
                 return nil
             }
         }
     }
 
-    private func engineDidFail(_ error: Error) {
+    private func engineDidFail(_ error: Error, generation gen: Int) {
+        guard gen == generation else { return }
         engineFailure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         if case LiveSpeechError.modelNotDownloaded(let language) = error {
             engineFailureAction = .downloadSpeechModel(language)
         }
         guard isRecording else { return }
         // A separate task: stop() waits for the engine task, which is the caller.
-        Task { await self.stop() }
+        Task { await self.stop(generation: gen) }
     }
 
-    private func receivePartial(_ text: String) {
-        guard phase == .listening || phase == .finishing, text != liveTranscript else { return }
+    /// The microphone stopped by itself (iOS stops the audio engine when the input changes): the
+    /// capture stops and files what was heard, rather than showing Listening with a dead microphone.
+    /// It never resumes by itself.
+    private func audioInputStopped(_ reason: String, generation gen: Int) {
+        guard gen == generation, phase == .listening else { return }
+        banner = CaptureBanner(tone: .warning, text: "\(reason) Capture stopped; what you said so far was kept.")
+        Task { await stop(generation: gen) }
+    }
+
+    private func receivePartial(_ text: String, generation gen: Int) {
+        guard gen == generation, phase == .listening || phase == .finishing, text != liveTranscript else { return }
         if text.count > liveTranscript.count {
             heardSpeech = true
             lastActivityAt = Date()
@@ -277,6 +319,12 @@ final class QuickCaptureCoordinator: ObservableObject {
     }
 
     // MARK: - Stop
+
+    /// Stops the capture a callback belongs to, if it is still the current one.
+    private func stop(generation gen: Int) async {
+        guard gen == generation else { return }
+        await stop()
+    }
 
     /// Stops listening, transcribes, saves and organizes. Safe to call more than once.
     func stop() async {
@@ -308,8 +356,10 @@ final class QuickCaptureCoordinator: ObservableObject {
         if let engineTask {
             engine = await Self.value(of: engineTask, within: 15)
             if engine == nil {
-                // If the engine shows up after all, release it.
-                Task { await engineTask.value?.cancel() }
+                // Given up: if the engine starts or fails after all, it belongs to no capture (a late
+                // engine releases itself), so it can't touch the next one.
+                generation &+= 1
+                engineTask.cancel()
             }
         }
         var transcript = ""
@@ -439,6 +489,7 @@ final class QuickCaptureCoordinator: ObservableObject {
     }
 
     private func finishIdle() {
+        generation &+= 1
         phase = .idle
         startedAt = nil
         level = 0
@@ -514,18 +565,19 @@ final class QuickCaptureCoordinator: ObservableObject {
         liveActivity.updateHeard(liveTranscript)
         checkpointIfDue(now: now)
         let elapsed = now.timeIntervalSince(startedAt)
+        let gen = generation
         if elapsed >= SharedCaptureState.maxCaptureSeconds {
             banner = CaptureBanner(tone: .info, text: "Stopped after 5 minutes. Everything you said was kept.")
-            Task { await stop() }
+            Task { await stop(generation: gen) }
             return
         }
         guard let silence = settings.silenceAutoStop.seconds else { return }
         if heardSpeech {
             if now.timeIntervalSince(lastActivityAt) >= silence {
-                Task { await stop() }
+                Task { await stop(generation: gen) }
             }
         } else if elapsed >= max(8, silence + 5) {
-            Task { await stop() }
+            Task { await stop(generation: gen) }
         }
     }
 
@@ -581,7 +633,8 @@ final class QuickCaptureCoordinator: ObservableObject {
     private func stopForSystemEvent(_ reason: String) {
         guard phase == .listening, Self.debugAudioURL() == nil else { return }
         banner = CaptureBanner(tone: .warning, text: "\(reason) Capture stopped; what you said so far was kept.")
-        Task { await stop() }
+        let gen = generation
+        Task { await stop(generation: gen) }
     }
 
     private func beginBackgroundTask() {
@@ -606,6 +659,7 @@ final class QuickCaptureCoordinator: ObservableObject {
         onPartial: @escaping @Sendable (String) -> Void
     ) async throws -> any LiveOnDeviceSpeechTranscriber {
         #if DEBUG
+        try await DebugHooks.lateEngineStartup()
         if let replay = try DebugHooks.replayTranscriber(onPartial: onPartial) {
             return replay
         }
@@ -616,7 +670,7 @@ final class QuickCaptureCoordinator: ObservableObject {
     private func makeAudioSource() -> any CaptureAudioSource {
         #if DEBUG
         if let url = DebugHooks.nextAudioFileURL(peek: false) {
-            return DebugFileAudioSource(url: url)
+            return DebugFileAudioSource(url: url, inputChangeAfter: DebugHooks.inputChangeAfterSeconds)
         }
         #endif
         return MicrophoneAudioSource()

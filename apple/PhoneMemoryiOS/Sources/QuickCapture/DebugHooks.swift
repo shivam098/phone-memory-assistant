@@ -19,10 +19,16 @@ import UserNotifications
 /// - `-PMDebugSimulateLock YES`: the app behaves as on a locked iPhone (protected data unavailable:
 ///   organizer closed, vault locked) until `phonememory://debug/unlock` or a launch without it, so
 ///   locked capture (spec: Locked capture) can be driven in the simulator, which can't lock protected data.
+/// - `-PMDebugInputChangeAfter <seconds>`: the audio stops after that many seconds and the source reports
+///   that the microphone changed, as `AVAudioEngine` does when the input's format changes.
+/// - `-PMDebugLateEngineFailure YES`: the first capture's speech engine never starts in time; it fails
+///   only once the next capture is listening (a stale startup failing late).
 @MainActor
 enum DebugHooks {
     private static var nextIndex = 0
     private static var currentAudioURL: URL?
+    private static var listeningCaptures = 0
+    private static var lateEngineUsed = false
 
     static var dumpEnabled: Bool { launchFlag("PMDebugDumpState") }
     static var simulatedLock = launchFlag("PMDebugSimulateLock")
@@ -74,6 +80,32 @@ enum DebugHooks {
             currentAudioURL = url
         }
         return url
+    }
+
+    static var inputChangeAfterSeconds: Double? {
+        launchValue("PMDebugInputChangeAfter").flatMap(Double.init)
+    }
+
+    static func captureListening() {
+        listeningCaptures += 1
+    }
+
+    /// See `-PMDebugLateEngineFailure`. Like a real engine's startup, it doesn't end early when its
+    /// capture gives up on it.
+    static func lateEngineStartup() async throws {
+        guard launchFlag("PMDebugLateEngineFailure"), !lateEngineUsed else { return }
+        lateEngineUsed = true
+        while listeningCaptures < 2 {
+            await uncancellableSleep(0.2)
+        }
+        await uncancellableSleep(1)
+        throw LiveSpeechError.engineFailed("DEBUG: a speech engine that started too late failed")
+    }
+
+    private static func uncancellableSleep(_ seconds: Double) async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { continuation.resume() }
+        }
     }
 
     /// The replay engine for the file the current capture is reading, when replay is on.
