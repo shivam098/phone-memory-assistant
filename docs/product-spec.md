@@ -427,13 +427,23 @@ and control, and `phonememory://capture?mode=later`.
   - **Words that were said.** An item must quote them (an exact match, then a
     fuzzy clause match). Otherwise it is dropped and listed under **Not
     filed**.
+  - **Titles.** Every word of a suggested title, other than small words such as
+    "the" or "to", must have been said in the quote or the clause around it
+    ("calling" counts for "call"). Otherwise the title is rebuilt from the
+    spoken words the way the rules organizer would, so "Call Dad" for "call
+    Mom tomorrow at 6 pm" becomes "Call Mom".
   - **Command phrases.** "Add this to my stack", "remind me" and "baad mein
     dekhna" are never items of their own. If the rules organizer heard such a
     command over most of an item's words, the spoken command sets the item's
     kind (Later or Reminder), and the reason quotes what was heard.
   - **Dates and times** come only from `SpokenDateParser`, run on the cited
-    words. Notes never get dates.
+    words and then the clause around them. A repeat said around the quote
+    ("every Monday at 9 am" quoted as "Monday at 9 am") keeps the item
+    undated. Notes never get dates.
   - **Lists.** A list must already exist or be named in the transcript.
+  - **Duplicates.** A suggestion is merged into an earlier one only when both
+    quote the same words and have the same kind, title, list and time, so "take
+    a pill at 9 am" and "take a pill at 9 pm" stay two reminders.
 
 ### Items and reminders
 

@@ -50,12 +50,12 @@ public struct OrganizerVerifier: Sendable {
         let tokens = SpokenTokenizer.tokenize(transcript)
         let clauses = RulesOrganizer.clauses(tokens: tokens, scalars: scalars)
         let parser = SpokenDateParser(now: now, calendar: calendar)
+        let context = RulesOrganizer.Context(scalars: scalars, tokens: tokens, parser: parser, listNames: listNames)
         let commands = mode == .laterStack ? [] : RulesOrganizer(now: now, calendar: calendar)
             .organize(transcript, mode: mode, listNames: listNames)
             .candidates.filter { $0.kind == .later || $0.kind == .reminder }
         var candidates: [OrganizerCandidate] = []
         var dropped: [String] = []
-        var seen = Set<String>()
 
         for proposal in proposals {
             let shownTitle = SpokenText.trimmed(proposal.title)
@@ -82,12 +82,14 @@ public struct OrganizerVerifier: Sendable {
                 heardCommand = command.reason
             }
             let evidenceText = tokens.text(in: scalars, keeping: Array(evidence))
+            let scope = Self.scope(of: evidence, clauses: clauses)
+            let date = kind == .note ? nil : spokenDate(for: proposal, evidence: evidence, scope: scope, tokens: tokens, clauses: clauses, parser: parser)
 
+            // The title must be made of words said where the item was quoted; otherwise it is rebuilt from them.
             var title = shownTitle
-            let evidenceKeys = Set(evidence.map { tokens[$0].key }).subtracting(OV.stopwords)
-            let titleKeys = Set(SpokenTokenizer.tokenize(title).map(\.key)).subtracting(OV.stopwords)
-            if title.isEmpty || evidenceKeys.isDisjoint(with: titleKeys) {
-                title = SpokenText.trimmed(evidenceText)
+            if title.isEmpty || !Self.isGrounded(title, in: scope, tokens: tokens) {
+                title = spokenTitle(kind: kind, evidence: evidence, date: date, context: context)
+                if title.isEmpty { title = SpokenText.trimmed(evidenceText) }
             }
             title = SpokenText.capitalizeFirst(Self.capped(title))
             guard !title.isEmpty else {
@@ -102,7 +104,7 @@ public struct OrganizerVerifier: Sendable {
                 reason: "Apple Intelligence filed this from “\(Self.capped(SpokenText.trimmed(evidenceText), limit: 60))”"
                     + (heardCommand.map { " · \($0)" } ?? "")
             )
-            if kind != .note, let date = spokenDate(for: proposal, evidence: evidence, tokens: tokens, clauses: clauses, parser: parser) {
+            if let date {
                 candidate.dueDate = date.date
                 candidate.dueHasTime = date.hasTime
                 if kind == .reminder && date.hasTime { candidate.remindAt = date.date }
@@ -110,11 +112,74 @@ public struct OrganizerVerifier: Sendable {
             if kind == .task, let name = proposal.listName.map(SpokenText.trimmed), !name.isEmpty {
                 candidate.listName = verifiedListName(name, tokens: tokens, listNames: listNames)
             }
-            let dedupeKey = kind.rawValue + "|" + SpokenTokenizer.tokenize(title).map(\.key).joined(separator: " ")
-            guard seen.insert(dedupeKey).inserted else { continue }
+            // A repeat of an item already kept (same words, same destination and time) adds nothing.
+            guard !candidates.contains(where: { Self.isSameItem($0, candidate) }) else { continue }
             candidates.append(candidate)
         }
         return OrganizerOutput(engine: .appleIntelligence, candidates: candidates, dropped: dropped)
+    }
+
+    /// Same kind, title, list and time, quoted from overlapping words.
+    static func isSameItem(_ a: OrganizerCandidate, _ b: OrganizerCandidate) -> Bool {
+        a.kind == b.kind
+            && SpokenTokenizer.tokenize(a.title).map(\.key) == SpokenTokenizer.tokenize(b.title).map(\.key)
+            && a.listName == b.listName
+            && a.dueDate == b.dueDate
+            && a.dueHasTime == b.dueHasTime
+            && a.remindAt == b.remindAt
+            && a.evidenceRange.overlaps(b.evidenceRange)
+    }
+
+    // MARK: - Titles
+
+    /// The quoted words plus the clauses they sit in: the only words a title or date may come from.
+    static func scope(of evidence: Range<Int>, clauses: [RulesOrganizer.Clause]) -> Range<Int> {
+        clauses.filter { $0.tokens.overlaps(evidence) }.reduce(evidence) { r, c in
+            min(r.lowerBound, c.tokens.lowerBound)..<max(r.upperBound, c.tokens.upperBound)
+        }
+    }
+
+    /// True when every content word of `title` was said within `scope`, allowing other forms of a word
+    /// ("calling" for "call", "plants" for "plant").
+    static func isGrounded(_ title: String, in scope: Range<Int>, tokens: [SpokenToken]) -> Bool {
+        let words = SpokenTokenizer.tokenize(title).map(\.key).filter { !OV.stopwords.contains($0) }
+        guard !words.isEmpty else { return false }
+        let said = Set(scope.map { tokens[$0].key })
+        return words.allSatisfy { word in said.contains(word) || said.contains { isFormOfSameWord($0, word) } }
+    }
+
+    private static let wordEndings = ["s", "es", "ed", "d", "ing", "er", "ers", "ies", "ied"]
+
+    static func isFormOfSameWord(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        let (short, long) = a.count <= b.count ? (a, b) : (b, a)
+        guard short.count >= 3 else { return false }
+        var stems = [short]
+        if short.hasSuffix("e") || short.hasSuffix("y") { stems.append(String(short.dropLast())) }
+        return stems.contains { stem in
+            long.hasPrefix(stem) && wordEndings.contains(String(long.dropFirst(stem.count)))
+        }
+    }
+
+    /// The title the rules organizer would give these words: lead-ins, commands and the date removed.
+    private func spokenTitle(kind: OrganizedItemKind, evidence: Range<Int>, date: SpokenDate?, context ctx: RulesOrganizer.Context) -> String {
+        let t = ctx.tokens
+        var start = evidence.lowerBound
+        while start < evidence.upperBound, let e = OV.fillers.longestMatch(in: t, at: start, limit: evidence.upperBound) {
+            start = e
+        }
+        guard start < evidence.upperBound else { return "" }
+        let dateTokens = Set(date?.tokenIndices ?? [])
+        var markers = Set<Int>()
+        if kind == .reminder || kind == .later {
+            for set in [OV.reminderMarkers, OV.laterMarkers] {
+                for m in set.allMatches(in: t, from: start, to: evidence.upperBound) where !m.contains(where: dateTokens.contains) {
+                    markers.formUnion(m)
+                }
+            }
+        }
+        return RulesOrganizer(now: now, calendar: calendar)
+            .title(kind: kind, content: start..<evidence.upperBound, date: date, markers: markers, ctx)
     }
 
     // MARK: - Spoken commands
@@ -196,21 +261,27 @@ public struct OrganizerVerifier: Sendable {
     private func spokenDate(
         for p: ModelProposal,
         evidence: Range<Int>,
+        scope: Range<Int>,
         tokens: [SpokenToken],
         clauses: [RulesOrganizer.Clause],
         parser: SpokenDateParser
     ) -> SpokenDate? {
-        if let d = parser.parse(tokens: tokens, in: evidence) { return d }
-        // The quote may be narrower than what was said: also read the clause it sits in.
-        if let clause = clauses.first(where: { $0.tokens.contains(evidence.lowerBound) }),
-           let d = parser.parse(tokens: tokens, in: clause.tokens) {
-            return d
+        // A repeat said around the quote ("every Monday at 9 am", quoted as "Monday at 9 am") isn't one date.
+        let repeating = parser.repeatingTokens(tokens, in: scope)
+        if let d = parser.parse(tokens: tokens, in: evidence) {
+            return repeating.isDisjoint(with: d.tokenIndices) ? d : nil
         }
-        // A "when" phrase counts only if those exact words were spoken in the same sentence.
+        // The quote may be narrower than what was said: also read the clause it sits in.
+        if let d = parser.parse(tokens: tokens, in: scope) { return d }
+        guard repeating.isEmpty else { return nil }
+        // A "when" phrase counts only if those exact words were spoken in the same sentence, read together
+        // with the clause they were said in.
         if let when = p.when, !when.isEmpty,
            let sentenceRange = sentence(containing: evidence.lowerBound, clauses: clauses),
-           let found = Self.find(SpokenTokenizer.tokenize(when).map(\.key), in: tokens, within: sentenceRange) {
-            return parser.parse(tokens: tokens, in: found)
+           let found = Self.find(SpokenTokenizer.tokenize(when).map(\.key), in: tokens, within: sentenceRange),
+           let d = parser.parse(tokens: tokens, in: Self.scope(of: found, clauses: clauses)),
+           !Set(d.tokenIndices).isDisjoint(with: found) {
+            return d
         }
         return nil
     }

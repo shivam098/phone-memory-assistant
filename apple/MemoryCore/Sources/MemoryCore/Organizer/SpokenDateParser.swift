@@ -72,15 +72,28 @@ public struct SpokenDateParser: Sendable {
 
     /// Parses dates within `range` of `tokens` (token indices in the result refer to `tokens`).
     public func parse(tokens: [SpokenToken], in range: Range<Int>) -> SpokenDate? {
+        scan(tokens: tokens, in: range).date
+    }
+
+    /// Indices of the tokens in `range` that say a repeating time ("every Monday at 9", "har roz"),
+    /// which `parse` skips.
+    public func repeatingTokens(_ tokens: [SpokenToken], in range: Range<Int>) -> Set<Int> {
+        scan(tokens: tokens, in: range).repeating
+    }
+
+    private func scan(tokens: [SpokenToken], in range: Range<Int>) -> (date: SpokenDate?, repeating: Set<Int>) {
         var found = Found()
         var repeatEnd: Int?
+        var repeated = Set<Int>()
         var i = range.lowerBound
         while i < range.upperBound {
             if let (end, apply) = matchAny(tokens, at: i, limit: range.upperBound) {
                 // "every Sunday", "har subah", "every Monday at 9": a repeating time isn't one date.
-                let repeating = (i > range.lowerBound && V.repeating.contains(tokens[i - 1].key))
+                let afterRepeatWord = i > range.lowerBound && V.repeating.contains(tokens[i - 1].key)
+                let repeating = afterRepeatWord
                     || repeatEnd.map { (min($0, i)..<i).allSatisfy { V.leadIns.contains(tokens[$0].key) } } == true
                 if repeating {
+                    repeated.formUnion((afterRepeatWord ? i - 1 : min(repeatEnd ?? i, i))..<end)
                     repeatEnd = end
                     i = end
                     continue
@@ -102,15 +115,14 @@ public struct SpokenDateParser: Sendable {
                 i += 1
             }
         }
-        guard !found.used.isEmpty else { return nil }
-        guard let date = resolve(found) else { return nil }
+        guard !found.used.isEmpty, let date = resolve(found) else { return (nil, repeated) }
         let indices = Array(Set(found.used)).sorted()
-        return SpokenDate(
+        return (SpokenDate(
             date: date.date,
             hasTime: date.hasTime,
             tokenIndices: indices,
             ranges: indices.map { tokens[$0].range }
-        )
+        ), repeated)
     }
 
     private typealias Apply = (inout Found) -> Void

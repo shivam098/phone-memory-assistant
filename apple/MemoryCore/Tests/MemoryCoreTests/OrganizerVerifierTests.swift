@@ -67,6 +67,59 @@ final class OrganizerVerifierTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(out.candidates.first).title, "Get dosa batter from the store")
     }
 
+    func testTitleMustBeMadeOfTheQuotedWords() throws {
+        // One shared word ("call") doesn't make "Call Dad" something that was said.
+        let text = "Remind me to call Mom tomorrow at 6 pm"
+        let out = verifier.verify([
+            ModelProposal(kind: .reminder, title: "Call Dad", quote: "call Mom tomorrow at 6 pm")
+        ], transcript: text)
+        let reminder = try XCTUnwrap(out.candidates.first)
+        XCTAssertEqual(reminder.title, "Call Mom")
+        XCTAssertEqual(reminder.remindAt, OrganizerFixture.date(2025, 3, 13, 18))
+
+        // A word said in another sentence doesn't count either.
+        let elsewhere = verifier.verify([
+            ModelProposal(kind: .reminder, title: "Call Dad at 6 pm", quote: "call Mom tomorrow at 6 pm")
+        ], transcript: "Remind me to call Mom tomorrow at 6 pm. Dad's car needs a wash.")
+        XCTAssertEqual(elsewhere.candidates.first?.title, "Call Mom")
+
+        // Other forms of a spoken word still count.
+        let inflected = verifier.verify([
+            ModelProposal(kind: .task, title: "Call the plumber", quote: "calling the plumber")
+        ], transcript: "I keep forgetting about calling the plumber")
+        XCTAssertEqual(inflected.candidates.first?.title, "Call the plumber")
+    }
+
+    func testRepeatingTimeIsNotScheduledWhenTheQuoteLeavesOutEvery() {
+        let text = "Remind me every Monday at 9 am to water the plants"
+        let narrowQuote = verifier.verify([
+            ModelProposal(kind: .reminder, title: "Water the plants", quote: "Monday at 9 am to water the plants", when: "Monday at 9 am")
+        ], transcript: text)
+        XCTAssertEqual(narrowQuote.candidates.map(\.title), ["Water the plants"])
+        XCTAssertNil(narrowQuote.candidates.first?.dueDate)
+        XCTAssertNil(narrowQuote.candidates.first?.remindAt)
+
+        let whenOnly = verifier.verify([
+            ModelProposal(kind: .reminder, title: "Water the plants", quote: "water the plants", when: "Monday at 9 am")
+        ], transcript: text)
+        XCTAssertEqual(whenOnly.candidates.count, 1)
+        XCTAssertNil(whenOnly.candidates.first?.dueDate)
+    }
+
+    func testSameTitleAtTwoTimesIsTwoReminders() {
+        let text = "Remind me to take a pill tomorrow at 9 am and remind me to take a pill tomorrow at 9 pm"
+        let out = verifier.verify([
+            ModelProposal(kind: .reminder, title: "Take a pill", quote: "take a pill tomorrow at 9 am"),
+            ModelProposal(kind: .reminder, title: "Take a pill", quote: "take a pill tomorrow at 9 pm"),
+            ModelProposal(kind: .reminder, title: "Take a pill", quote: "take a pill tomorrow at 9 pm")
+        ], transcript: text)
+        XCTAssertEqual(out.candidates.map(\.remindAt), [
+            OrganizerFixture.date(2025, 3, 13, 9),
+            OrganizerFixture.date(2025, 3, 13, 21)
+        ])
+        XCTAssertEqual(out.dropped, [])
+    }
+
     func testListNamesMustExistOrBeSpoken() {
         let text = "add sunscreen to my packing list and buy stamps"
         let out = verifier.verify([

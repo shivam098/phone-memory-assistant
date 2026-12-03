@@ -66,7 +66,7 @@ public struct RulesOrganizer: Sendable {
         var sentences: [Range<Int>] = []
         var start = 0
         if tokens.count > 1 {
-            for k in 1..<tokens.count where isSentenceBreak(gap(k), previous: tokens[k - 1], next: tokens[k]) {
+            for k in 1..<tokens.count where isSentenceBreak(tokens, k, gap: gap(k), scalars: scalars) {
                 sentences.append(start..<k)
                 start = k
             }
@@ -217,11 +217,17 @@ public struct RulesOrganizer: Sendable {
         return [r.lowerBound..<split, split..<r.upperBound]
     }
 
-    private static func isSentenceBreak(_ gap: ArraySlice<Unicode.Scalar>, previous: SpokenToken, next: SpokenToken) -> Bool {
+    private static func isSentenceBreak(_ t: [SpokenToken], _ k: Int, gap: ArraySlice<Unicode.Scalar>, scalars: [Unicode.Scalar]) -> Bool {
+        let previous = t[k - 1], next = t[k]
         if gap.contains(where: { $0 == "!" || $0 == "?" || $0 == "\n" || $0 == ";" || $0 == "\u{0964}" || $0 == "\u{0965}" }) {
             return true
         }
         guard gap.contains(".") else { return false }
+        // "at 6 p.m. I need to …": the period after a.m./p.m. ends the sentence only before a new command.
+        if k >= 2, previous.raw.lowercased() == "m", ["a", "p"].contains(t[k - 2].raw.lowercased()),
+           String(String.UnicodeScalarView(scalars[t[k - 2].range.upperBound..<previous.range.lowerBound])) == "." {
+            return isStarter(t, k, t.count)
+        }
         if previous.raw.count == 1, previous.raw.unicodeScalars.first.map({ $0.value < 0x80 && $0.properties.isAlphabetic }) == true {
             return false
         }

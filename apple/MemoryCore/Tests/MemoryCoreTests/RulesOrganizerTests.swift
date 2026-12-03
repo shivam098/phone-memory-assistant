@@ -32,6 +32,20 @@ final class RulesOrganizerTests: XCTestCase {
         XCTAssertTrue(r.reason.contains("Remind me"), r.reason)
     }
 
+    func testPeriodOfPmEndsTheSentenceBeforeANewCommand() {
+        let text = "Remind me to call Mom at 6 p.m. I need to buy milk."
+        let items = organize(text)
+        XCTAssertEqual(items.map(\.kind), [.reminder, .task])
+        XCTAssertEqual(items.map(\.title), ["Call Mom", "Buy milk"])
+        XCTAssertEqual(items.first?.remindAt, d(3, 12, 18))
+        XCTAssertEqual(items.first.flatMap { evidence($0, in: text) }, "Remind me to call Mom at 6 p.m")
+
+        // Mid-sentence, "a.m." stays part of the sentence.
+        let one = organize("I need to meet Ravi at 11 a.m. with the documents")
+        XCTAssertEqual(one.map(\.title), ["Meet Ravi with the documents"])
+        XCTAssertEqual(one.first?.dueDate, d(3, 12, 11))
+    }
+
     func testReminderWithoutTimeAsksForOne() throws {
         let r = try XCTUnwrap(organize("Remind me tomorrow to submit the expense report").first)
         XCTAssertEqual(r.kind, .reminder)
