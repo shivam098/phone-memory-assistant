@@ -228,20 +228,43 @@ public final class OrganizerStore: ObservableObject {
 
     // MARK: - Saving
 
-    /// Writes pending changes now (called when the app goes to the background).
-    public func flush() {
+    /// Writes pending changes now (called when the app goes to the background). Returns whether
+    /// everything in memory is on disk.
+    @discardableResult
+    public func flush() -> Bool {
         saveTask?.cancel()
         saveTask = nil
-        guard hasUnsavedChanges, state == .loaded, let key = keyData else { return }
+        guard hasUnsavedChanges else { return true }
+        guard state == .loaded, let key = keyData else { return false }
         do {
             let data = try JSONEncoder().encode(document)
             let sealed = try AesGcmBox.seal(data, keyData: key, aad: Self.aad)
             try ProtectedFileSystem.writeProtected(sealed, to: fileURL, protection: .classAComplete)
             hasUnsavedChanges = false
             lastSaveError = nil
+            return true
         } catch {
             lastSaveError = "Couldn’t save your organized items: \(error.localizedDescription)"
+            return false
         }
+    }
+
+    /// Applies a change and writes it to disk at once. If the change can't be made or written, it is
+    /// taken back (earlier unsaved edits stay) and nil is returned, so a capture is never reported as
+    /// filed while it exists only in memory.
+    public func commitDurably<T>(_ change: () -> T?) -> T? {
+        guard state == .loaded else { return nil }
+        let before = (document: document, undoStack: undoStack, canUndo: canUndo, unsaved: hasUnsavedChanges)
+        guard let result = change() else { return nil }
+        if flush() { return result }
+        guard state == .loaded else { return nil }
+        document = before.document
+        undoStack = before.undoStack
+        canUndo = before.canUndo
+        hasUnsavedChanges = false
+        if before.unsaved { scheduleSave() }
+        notify()
+        return nil
     }
 
     private func scheduleSave() {
@@ -549,18 +572,20 @@ public final class OrganizerStore: ObservableObject {
         }
     }
 
-    /// Changes what an item is (and, for tasks, its list). Subtasks follow their parent's list.
+    /// Changes what an item is (and, for tasks, its list). Subtasks follow their parent's list; only
+    /// tasks have subtasks, so when a task becomes something else its subtasks become tasks of their own.
     @discardableResult
     public func refile(_ id: UUID, to kind: OrganizedItemKind, listId: UUID? = nil) -> Bool {
         let now = clock()
         return mutate { doc in
             guard let i = doc.items.firstIndex(where: { $0.id == id }) else { return false }
             var item = doc.items[i]
+            let previousList = item.listId.flatMap { l in doc.lists.contains(where: { $0.id == l }) ? l : nil }
             item.kind = kind
             switch kind {
             case .task:
                 let requested = listId.flatMap { l in doc.lists.contains(where: { $0.id == l }) ? l : nil }
-                item.listId = requested ?? item.listId.flatMap { l in doc.lists.contains(where: { $0.id == l }) ? l : nil } ?? doc.inboxListId
+                item.listId = requested ?? previousList ?? doc.inboxListId
                 item.remindAt = nil
             case .reminder:
                 item.listId = nil
@@ -577,9 +602,22 @@ public final class OrganizerStore: ObservableObject {
             item.userEdited = true
             item.updatedAt = now
             doc.items[i] = item
-            let newList = item.listId
-            for child in Self.withDescendants([id], in: doc) where child != id {
-                if let c = doc.items.firstIndex(where: { $0.id == child }) { doc.items[c].listId = newList }
+            if kind == .task {
+                let newList = item.listId
+                for child in Self.withDescendants([id], in: doc) where child != id {
+                    if let c = doc.items.firstIndex(where: { $0.id == child }) { doc.items[c].listId = newList }
+                }
+            } else {
+                let home = previousList ?? doc.inboxListId
+                let promoted = doc.items.indices.filter { doc.items[$0].parentId == id }.map { doc.items[$0].id }
+                let moved = Self.withDescendants(promoted, in: doc)
+                for c in doc.items.indices where moved.contains(doc.items[c].id) {
+                    if promoted.contains(doc.items[c].id) {
+                        doc.items[c].parentId = nil
+                        doc.items[c].updatedAt = now
+                    }
+                    if doc.items[c].kind == .task { doc.items[c].listId = home }
+                }
             }
             return true
         }

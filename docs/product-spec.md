@@ -389,6 +389,16 @@ and control, and `phonememory://capture?mode=later`.
 - While the user speaks, what was heard so far is sealed every 4 seconds, so a
   thought survives the app being closed. The next launch files it, and its card
   says it was recovered.
+- That checkpoint already shows in Notebook. If the transcript is forgotten
+  there while it is still being spoken or organized, nothing is filed from it
+  and no reminder is set; the result says "You forgot this capture in Notebook,
+  so nothing was filed." A transcript corrected while it is being organized is
+  organized again from the corrected words, up to 3 times; after that its items
+  are filed and their citations follow the correction.
+- **Filed means on disk.** A capture counts as filed only once the organized
+  store has been written. If that write fails, nothing is filed and no reminder
+  is set; the result says why, the transcript stays in Notebook, and its
+  recovery entry stays queued so the next launch organizes it again.
 - A capture record keeps the language, speech engine, trigger, organizer,
   reason, egress badge and any dropped suggestions, never audio.
 
@@ -470,6 +480,12 @@ and control, and `phonememory://capture?mode=later`.
   - **When:** they are scheduled as soon as the capture is organized, including
     on a locked iPhone. There is one per open reminder with a future time, up
     to the iOS limit of 64.
+  - **Edits apply at once.** Completing, deleting, re-filing or rescheduling a
+    reminder removes or replaces its notification in the same change, and
+    leaving the app finishes any notification update under a short background
+    task, so an alert never fires for a reminder that is already done or moved.
+    A reminder deleted or forgotten while its capture was still being filed
+    isn't scheduled.
   - **What shows:** the notification text is the reminder's title. iOS's Show
     Previews setting decides whether it appears on the Lock Screen.
   - **Permission:** iOS can ask only while the app is on screen. It asks right
@@ -488,6 +504,9 @@ and control, and `phonememory://capture?mode=later`.
   The Inbox can't be deleted.
 - **Completion.** Completing a task completes its subtasks; reopening a
   subtask reopens its parents.
+- **Re-filing.** Only tasks show subtasks, so re-filing a task as a note, a
+  Later item or a reminder moves its subtasks into its list (or the Inbox) as
+  tasks of their own. Re-filing a task to another list takes its subtasks along.
 - **Storage.** One AES-GCM file, `organizer.enc`, under Complete Protection
   (class A), with its own key in a `WhenUnlockedThisDeviceOnly` Keychain item.
   Edits are saved 0.6 seconds after the last change and when the app leaves the

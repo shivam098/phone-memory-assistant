@@ -419,6 +419,10 @@ final class QuickCaptureCoordinator: ObservableObject {
         case .savedForLater(let note):
             outcome = CaptureActivityOutcome(phase: .savedWhileLocked, heard: transcript, note: note)
             banner = CaptureBanner(tone: .info, text: "Saved. It will be organized when you unlock your iPhone." + (note.map { " \($0)" } ?? ""))
+        case .forgotten:
+            // Forgotten in Notebook while it was being filed: its words aren't shown again.
+            outcome = CaptureActivityOutcome(phase: .failed, note: "Forgotten, so nothing was filed.")
+            banner = CaptureBanner(tone: .info, text: "You forgot this capture in Notebook, so nothing was filed.")
         case .failed(let why):
             outcome = CaptureActivityOutcome(phase: .failed, heard: transcript, note: why)
             banner = CaptureBanner(tone: .error, text: why)

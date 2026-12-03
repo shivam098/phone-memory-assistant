@@ -552,6 +552,8 @@ public final class MemoryWorkspaceModel: ObservableObject {
         case saved
         /// Sealed to the vault's public key while protected data was unavailable; merged after unlock.
         case stagedWhileLocked
+        /// Forgotten from the Notebook (where its checkpoint showed) before it was finished: not saved.
+        case forgotten
     }
 
     /// Saves the transcript of a spoken thought (`docs/product-spec.md`, Spoken capture). While the iPhone is locked
@@ -564,6 +566,10 @@ public final class MemoryWorkspaceModel: ObservableObject {
         }
         guard text.utf8.count <= kMaxTextBytes else { throw VaultError.corruptedRecord("Text must fit in 16 KiB.") }
         if vault.isUnlocked {
+            guard !vault.wasForgotten(source.id) else {
+                vault.discardStagedCopy(of: source)
+                return .forgotten
+            }
             do {
                 try vault.saveSource(source)
                 // A checkpoint sealed while it was being spoken is older than this copy (the merge would

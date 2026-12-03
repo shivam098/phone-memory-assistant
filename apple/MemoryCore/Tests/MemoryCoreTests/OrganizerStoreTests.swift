@@ -197,6 +197,79 @@ final class OrganizerStoreTests: XCTestCase {
         XCTAssertEqual(store.item(id)?.listId, store.inboxListId)
     }
 
+    func testRefilingATaskAsSomethingElseKeepsItsSubtasksAsTasks() throws {
+        let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
+        store.load()
+        let work = try XCTUnwrap(store.lists.first { $0.title == "Work" }?.id)
+        let parent = try XCTUnwrap(store.addItem(kind: .task, title: "Plan the offsite", listId: work))
+        let child = try XCTUnwrap(store.addSubtask(to: parent, title: "Book a venue"))
+        let grandchild = try XCTUnwrap(store.addSubtask(to: child, title: "Compare prices"))
+
+        XCTAssertTrue(store.refile(parent, to: .later))
+        XCTAssertTrue(store.children(of: parent).isEmpty)
+        XCTAssertEqual(store.tasks(inList: work).map(\.id), [child], "the subtask is a task in the same list")
+        XCTAssertEqual(store.children(of: child).map(\.id), [grandchild], "its own subtasks stay under it")
+        XCTAssertEqual(store.item(grandchild)?.listId, work)
+
+        store.undo()
+        XCTAssertEqual(store.children(of: parent).map(\.id), [child])
+        XCTAssertEqual(store.tasks(inList: work).map(\.id), [parent])
+    }
+
+    func testCaptureCountsAsFiledOnlyOnceItIsOnDisk() throws {
+        let dir = makeDirectory()
+        let keys = InMemoryKeyMaterialStore()
+        let store = makeStore(dir, keys: keys, saveDelay: 30)
+        store.load()
+        let edit = try XCTUnwrap(store.addItem(kind: .task, title: "Water the plants"))
+        let text = "Remind me to call mom at 6."
+        let source = spokenSource(text)
+        let output = RulesOrganizer(now: OrganizerFixture.now, calendar: OrganizerFixture.calendar)
+            .organize(text, listNames: store.lists.map(\.title))
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+        XCTAssertNil(store.commitDurably { store.applyCapture(record(for: source), output: output, source: source) })
+        XCTAssertTrue(store.captures.isEmpty, "not kept as if it were filed")
+        XCTAssertNotNil(store.item(edit), "earlier edits stay")
+        XCTAssertTrue(store.hasUnsavedChanges)
+        XCTAssertNotNil(store.lastSaveError)
+        XCTAssertFalse(store.flush())
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        let stored = try XCTUnwrap(store.commitDurably { store.applyCapture(record(for: source), output: output, source: source) })
+        XCTAssertFalse(store.hasUnsavedChanges)
+        XCTAssertNil(store.lastSaveError)
+        let onDisk = try decryptFile(store, keys: keys)
+        XCTAssertEqual(onDisk.captures.map(\.id), [stored.id])
+        XCTAssertTrue(onDisk.items.contains { $0.id == edit })
+    }
+
+    func testReminderEditsChangeTheirNotificationsAtOnce() throws {
+        let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
+        store.load()
+        let now = OrganizerFixture.now
+        func plan() -> [UUID: String] { ReminderPlan.signatures(store.document.items, now: now) }
+        let call = try XCTUnwrap(store.addItem(kind: .reminder, title: "Call mom", dueDate: OrganizerFixture.date(2025, 3, 12, 18), dueHasTime: true))
+        let rent = try XCTUnwrap(store.addItem(kind: .reminder, title: "Pay rent", dueDate: OrganizerFixture.date(2025, 3, 13, 9), dueHasTime: true))
+        let pills = try XCTUnwrap(store.addItem(kind: .reminder, title: "Take pills", dueDate: OrganizerFixture.date(2025, 3, 14, 9), dueHasTime: true))
+        _ = store.addItem(kind: .reminder, title: "Gone by", dueDate: OrganizerFixture.date(2025, 3, 12, 9), dueHasTime: true)
+        let before = plan()
+        XCTAssertEqual(Set(before.keys), [call, rent, pills])
+        XCTAssertEqual(ReminderPlan.wanted(store.document.items, now: now, limit: 1).map(\.id), [call], "soonest first")
+
+        XCTAssertTrue(store.setDone(call, true))
+        XCTAssertTrue(store.setDue(rent, date: OrganizerFixture.date(2025, 3, 13, 20), hasTime: true))
+        XCTAssertTrue(store.refile(pills, to: .task))
+        let after = plan()
+        let change = ReminderPlan.changes(from: before, to: after)
+        XCTAssertEqual(change.remove, [call, pills])
+        XCTAssertEqual(change.schedule, [rent], "rescheduled: replaced, not removed")
+        XCTAssertEqual(ReminderPlan.changes(from: before, to: after, keep: [call]).remove, [pills])
+        XCTAssertTrue(ReminderPlan.changes(from: after, to: after).remove.isEmpty)
+        XCTAssertTrue(ReminderPlan.changes(from: after, to: after).schedule.isEmpty)
+    }
+
     func testApplyAndUndoACapture() throws {
         let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
         store.load()
@@ -533,5 +606,9 @@ final class QuickCaptureWorkspaceTests: XCTestCase {
         let relaunched = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
         XCTAssertNil(relaunched.sources.first { $0.id == id })
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stagedDir.path), [])
+
+        // Nor does the finished capture once it is saved.
+        XCTAssertEqual(try relaunched.saveQuickCapture(source), .forgotten)
+        XCTAssertNil(relaunched.sources.first { $0.id == id })
     }
 }

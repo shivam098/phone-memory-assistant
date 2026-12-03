@@ -62,6 +62,7 @@ final class AppServices: ObservableObject {
     private var registeredBackgroundTasks = false
     private var snapshotTask: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
+    private var backgroundSaveTask: UIBackgroundTaskIdentifier = .invalid
 
     private init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -132,6 +133,7 @@ final class AppServices: ObservableObject {
     private func wire() {
         workspace?.onSourceForgotten = { [weak self] sourceId in
             guard let self else { return }
+            filer.sourceForgotten(sourceId)
             organizer.handleSourceForgotten(sourceId)
             try? pendingQueue.remove(sourceId: sourceId)
             filer.lockedStage.remove(sourceId: sourceId)
@@ -187,9 +189,32 @@ final class AppServices: ObservableObject {
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.organizer.flush()
+                self?.didEnterBackground()
             }
         })
+    }
+
+    /// Saves edits and brings reminder notifications up to date before iOS suspends the app, so an
+    /// edit made just before leaving never leaves a stale alert.
+    private func didEnterBackground() {
+        organizer.flush()
+        guard organizer.isLoaded, backgroundSaveTask == .invalid else { return }
+        let items = organizer.document.items
+        backgroundSaveTask = UIApplication.shared.beginBackgroundTask(withName: "pm.reminders.sync") { [weak self] in
+            MainActor.assumeIsolated {
+                self?.endBackgroundSave()
+            }
+        }
+        Task {
+            await reminders.reconcileNow(items: items)
+            endBackgroundSave()
+        }
+    }
+
+    private func endBackgroundSave() {
+        guard backgroundSaveTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundSaveTask)
+        backgroundSaveTask = .invalid
     }
 
     /// After unlock or when the app comes to the front: opens the organizer, files what was said

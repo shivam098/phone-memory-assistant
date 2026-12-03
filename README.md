@@ -182,7 +182,8 @@ Settings (the sliders button on Speak, or More › Capture settings):
 - **Haptics.**
 
 **Organized** holds the lists (create, rename, delete; tasks with subtasks),
-the Later stack and reminders. The earlier features remain: **Notebook**,
+the Later stack and reminders. Re-filing a task as a note, Later item or
+reminder turns its subtasks into tasks of their own in the same list. The earlier features remain: **Notebook**,
 **Ask**, and under **More** the Dictaphone and Companion recorder, Digest &
 cards, and Providers.
 

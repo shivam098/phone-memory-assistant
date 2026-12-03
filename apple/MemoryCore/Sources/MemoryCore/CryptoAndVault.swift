@@ -494,6 +494,13 @@ public final class EncryptedVault: @unchecked Sendable {
         return sortedSourcesLocked()
     }
 
+    /// Whether the source was forgotten (known while the vault is open).
+    public func wasForgotten(_ id: UUID) -> Bool {
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        return forgottenIds.contains(id)
+    }
+
     private func sortedSourcesLocked() -> [Source] {
         sourcesMap.values.sorted { a, b in
             if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
