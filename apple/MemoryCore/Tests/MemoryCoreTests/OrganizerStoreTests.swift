@@ -411,6 +411,22 @@ final class QuickCaptureWorkspaceTests: XCTestCase {
         XCTAssertEqual(try ws.vault.openSealedAfterUnlock(sealed), plain)
     }
 
+    func testSealingStillWorksAfterReinstallKeepsTheKeychain() throws {
+        let dir = OrganizerFixture.scratchDirectory("workspace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = InMemoryKeyMaterialStore()
+        _ = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        // Deleting the app removes its files; its Keychain items stay.
+        try FileManager.default.removeItem(at: dir)
+        let reinstalled = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        keys.setDeviceLocked(true)
+        reinstalled.handleVaultLockTransition(locked: true)
+        let plain = Data("remind me to call mom at 6".utf8)
+        let sealed = try reinstalled.vault.sealForUnlock(plain)
+        keys.setDeviceLocked(false)
+        XCTAssertEqual(try reinstalled.vault.openSealedAfterUnlock(sealed), plain)
+    }
+
     func testCheckpointSurvivesARelaunchAndTheFinishedCaptureReplacesIt() throws {
         let dir = OrganizerFixture.scratchDirectory("workspace")
         defer { try? FileManager.default.removeItem(at: dir) }

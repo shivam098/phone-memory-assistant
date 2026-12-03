@@ -2,7 +2,7 @@ import Foundation
 
 /// Deterministic on-device organizer: turns one spoken transcript into typed items with evidence.
 ///
-/// Order of precedence for a clause: Later > Reminder > Task > Note (`docs/product-spec.md` §17.3).
+/// Order of precedence for a clause: Later > Reminder > Task > Note (`docs/product-spec.md`, Speech and organizers).
 public struct RulesOrganizer: Sendable {
     public var now: Date
     public var calendar: Calendar

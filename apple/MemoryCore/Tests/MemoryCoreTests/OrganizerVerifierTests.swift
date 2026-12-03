@@ -77,6 +77,28 @@ final class OrganizerVerifierTests: XCTestCase {
         XCTAssertEqual(out.candidates.map(\.listName), ["Packing", nil, "Groceries"])
     }
 
+    func testCommandOnlySuggestionsAreNotItems() {
+        let text = "Add this to my stack, read the paper on transformers."
+        let out = verifier.verify([
+            ModelProposal(kind: .later, title: "Add to stack", quote: "Add this to my stack"),
+            ModelProposal(kind: .later, title: "Read the paper on transformers", quote: "read the paper on transformers")
+        ], transcript: text)
+        XCTAssertEqual(out.candidates.map(\.title), ["Read the paper on transformers"])
+        XCTAssertEqual(out.dropped, [])
+    }
+
+    func testSpokenCommandsDecideTheKind() {
+        let text = "Buy milk, add it to my stack. Call the bank and remind me to pay rent at 6 pm."
+        let out = verifier.verify([
+            ModelProposal(kind: .task, title: "Buy milk", quote: "Buy milk"),
+            ModelProposal(kind: .task, title: "Call the bank", quote: "Call the bank"),
+            ModelProposal(kind: .task, title: "Pay rent", quote: "pay rent at 6 pm")
+        ], transcript: text)
+        XCTAssertEqual(out.candidates.map(\.kind), [.later, .task, .reminder])
+        XCTAssertEqual(out.candidates.last?.remindAt, OrganizerFixture.date(2025, 3, 12, 18))
+        XCTAssertTrue(out.candidates[0].reason.hasSuffix("Heard “add it to my stack”"), out.candidates[0].reason)
+    }
+
     func testLaterStackModeAndLimits() {
         let text = "watch the WWDC session on SwiftUI"
         let out = verifier.verify([

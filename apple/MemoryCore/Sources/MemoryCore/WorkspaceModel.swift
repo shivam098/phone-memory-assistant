@@ -203,7 +203,7 @@ public protocol OnDeviceSpeechTranscriber: Sendable {
     func transcribe(aacData: Data, durationMs: Int64) async throws -> [Segment]
 }
 
-/// Streaming sibling of `OnDeviceSpeechTranscriber` for speak-to-organize (spec §17.3): audio is
+/// Streaming sibling of `OnDeviceSpeechTranscriber` for speak-to-organize (spec: Speech and organizers): audio is
 /// appended while the user speaks and the transcript is final when they stop. Implementations are
 /// LocalProvider only: audio and text never leave the device. `producerId` is recorded on the saved
 /// segment, like the batch transcriber's.
@@ -554,7 +554,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
         case stagedWhileLocked
     }
 
-    /// Saves the transcript of a spoken thought (`docs/product-spec.md` §17.2). While the iPhone is locked
+    /// Saves the transcript of a spoken thought (`docs/product-spec.md`, Spoken capture). While the iPhone is locked
     /// the source is sealed with the vault's public key and merged on the next unlock.
     @discardableResult
     public func saveQuickCapture(_ source: Source) throws -> QuickCaptureSaveResult {

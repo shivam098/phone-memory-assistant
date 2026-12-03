@@ -308,15 +308,31 @@ public final class EncryptedVault: @unchecked Sendable {
     }
 
     private func ensureVaultKeyUnlocked() throws -> Data {
+        let vaultKey: Data
         if let existing = try keyStore.loadKey(account: vaultKeyAccount, tier: .vaultUnlockedOnly) {
-            return existing
+            vaultKey = existing
+        } else {
+            vaultKey = AesGcmBox.generateKeyData()
+            try keyStore.saveKey(vaultKey, account: vaultKeyAccount, tier: .vaultUnlockedOnly)
         }
-        let fresh = AesGcmBox.generateKeyData()
-        try keyStore.saveKey(fresh, account: vaultKeyAccount, tier: .vaultUnlockedOnly)
+        try ensureSealingPublicKeyLocked()
+        return vaultKey
+    }
+
+    /// Keychain items outlive a deleted app on iOS but `vault-pub.bin` doesn't, so after a reinstall the
+    /// public key is rebuilt from the kept private key; without it nothing could be sealed while locked.
+    private func ensureSealingPublicKeyLocked() throws {
+        if let privRaw = try keyStore.loadKey(account: hybridPrivAccount, tier: .vaultUnlockedOnly),
+           let priv = try? P256.KeyAgreement.PrivateKey(rawRepresentation: privRaw) {
+            let pub = priv.publicKey.rawRepresentation
+            if (try? Data(contentsOf: hybridPubFile)) != pub {
+                try ProtectedFileSystem.writeProtected(pub, to: hybridPubFile, protection: .classCUntilFirstUserAuth)
+            }
+            return
+        }
         let (priv, pub) = HybridVaultSealer.generateKeyPair()
         try keyStore.saveKey(priv, account: hybridPrivAccount, tier: .vaultUnlockedOnly)
         try ProtectedFileSystem.writeProtected(pub, to: hybridPubFile, protection: .classCUntilFirstUserAuth)
-        return fresh
     }
 
     public func unlockAndLoad() throws -> [Source] {

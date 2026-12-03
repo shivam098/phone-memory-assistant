@@ -13,7 +13,7 @@ public struct SpokenDate: Equatable, Sendable {
 
 /// Deterministic on-device parser for spoken dates in English and Hinglish (Roman + Devanagari).
 ///
-/// Rules (documented in `docs/product-spec.md` §17.4):
+/// Rules (documented in `docs/product-spec.md`, Items and reminders):
 /// - "next Monday" / "agle somvar" and a bare weekday mean the coming one (never today).
 /// - A bare hour 1–7 means PM, 8–11 means AM, 12 means noon; day parts (morning/subah, evening/shaam…)
 ///   override that.
@@ -73,9 +73,18 @@ public struct SpokenDateParser: Sendable {
     /// Parses dates within `range` of `tokens` (token indices in the result refer to `tokens`).
     public func parse(tokens: [SpokenToken], in range: Range<Int>) -> SpokenDate? {
         var found = Found()
+        var repeatEnd: Int?
         var i = range.lowerBound
         while i < range.upperBound {
             if let (end, apply) = matchAny(tokens, at: i, limit: range.upperBound) {
+                // "every Sunday", "har subah", "every Monday at 9": a repeating time isn't one date.
+                let repeating = (i > range.lowerBound && V.repeating.contains(tokens[i - 1].key))
+                    || repeatEnd.map { (min($0, i)..<i).allSatisfy { V.leadIns.contains(tokens[$0].key) } } == true
+                if repeating {
+                    repeatEnd = end
+                    i = end
+                    continue
+                }
                 var start = i
                 while start - 1 >= range.lowerBound,
                       V.leadIns.contains(tokens[start - 1].key),
@@ -668,4 +677,6 @@ enum V {
     static let leadIns = keys(["on", "at", "by", "for", "before", "around", "till", "until", "the", "this", "coming", "next", "in"])
     /// Postpositions that belong to a Hinglish date phrase ("kal tak", "shaam ko").
     static let trailers = keys(["ko", "tak", "को", "तक", "wala", "vala", "wali"])
+    /// Words that make the date after them repeat ("every Monday", "har subah", "roz shaam").
+    static let repeating = keys(["every", "each", "daily", "har", "हर", "roz", "rozana", "रोज़", "रोज", "रोज़ाना", "रोजाना"])
 }

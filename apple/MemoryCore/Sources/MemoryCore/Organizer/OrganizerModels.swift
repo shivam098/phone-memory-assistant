@@ -1,6 +1,6 @@
 import Foundation
 
-/// What a spoken thought becomes after organizing (`docs/product-spec.md` §17).
+/// What a spoken thought becomes after organizing (`docs/product-spec.md`, Speak to organize).
 public enum OrganizedItemKind: String, Codable, CaseIterable, Sendable, Identifiable {
     case task = "TASK"
     case note = "NOTE"
@@ -397,7 +397,7 @@ public struct OrganizerOutput: Equatable, Sendable {
 
 /// Content-free bookkeeping for a capture that isn't in the organizer yet: one still being spoken
 /// (its transcript is checkpointed), one sealed while the iPhone was locked, or one the organizer
-/// store couldn't take. It is filed after unlock (spec §17.2).
+/// store couldn't take. It is filed after unlock (spec: Locked capture).
 public struct PendingQuickCapture: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID { sourceId }
     public var sourceId: UUID
@@ -463,7 +463,7 @@ public struct PendingQuickCapture: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// A capture organized in memory while the iPhone was locked (spec §17.2). It is sealed to the vault's
+/// A capture organized in memory while the iPhone was locked (spec: Locked capture). It is sealed to the vault's
 /// public key straight away and filed, with the same item ids, at the next unlock.
 public struct LockedCaptureResult: Codable, Equatable, Sendable {
     public static let currentVersion = 1

@@ -20,12 +20,15 @@ public struct ModelProposal: Equatable, Sendable {
     }
 }
 
-/// Checks model suggestions against the transcript (`docs/product-spec.md` §17.3):
+/// Checks model suggestions against the transcript (`docs/product-spec.md`, Speech and organizers):
 /// - every item must quote words that were actually said (exact, then fuzzy clause match), otherwise it is
 ///   dropped and listed as "not filed";
 /// - dates are never taken from the model: only `SpokenDateParser` reads them, from the quoted words or a
 ///   spoken `when` phrase;
-/// - a list name must be one of your lists or have been said out loud.
+/// - a list name must be one of your lists or have been said out loud;
+/// - a suggestion that only repeats a command ("add this to my stack", "remind me") isn't an item of its own;
+/// - spoken commands win: where the rules organizer hears "add this to my stack" or "remind me" for the same
+///   words, a task or note suggestion becomes Later or Reminder.
 public struct OrganizerVerifier: Sendable {
     public var now: Date
     public var calendar: Calendar
@@ -47,6 +50,9 @@ public struct OrganizerVerifier: Sendable {
         let tokens = SpokenTokenizer.tokenize(transcript)
         let clauses = RulesOrganizer.clauses(tokens: tokens, scalars: scalars)
         let parser = SpokenDateParser(now: now, calendar: calendar)
+        let commands = mode == .laterStack ? [] : RulesOrganizer(now: now, calendar: calendar)
+            .organize(transcript, mode: mode, listNames: listNames)
+            .candidates.filter { $0.kind == .later || $0.kind == .reminder }
         var candidates: [OrganizerCandidate] = []
         var dropped: [String] = []
         var seen = Set<String>()
@@ -57,11 +63,24 @@ public struct OrganizerVerifier: Sendable {
                 if !shownTitle.isEmpty { dropped.append(shownTitle) }
                 continue
             }
-            guard let evidence = anchor(proposal, tokens: tokens, clauses: clauses) else {
+            guard var evidence = anchor(proposal, tokens: tokens, clauses: clauses) else {
                 dropped.append(shownTitle.isEmpty ? SpokenText.trimmed(proposal.quote) : shownTitle)
                 continue
             }
-            let kind: OrganizedItemKind = mode == .laterStack ? .later : proposal.kind
+            if Self.isOnlyCommand(evidence, tokens: tokens) {
+                // The quote only says where something goes; keep it only if the title names what.
+                let titleTokens = SpokenTokenizer.tokenize(proposal.title)
+                guard !Self.isOnlyCommand(0..<titleTokens.count, tokens: titleTokens),
+                      let named = bestClause(for: titleTokens.map(\.key), tokens: tokens, clauses: clauses),
+                      !Self.isOnlyCommand(named, tokens: tokens) else { continue }
+                evidence = named
+            }
+            var kind: OrganizedItemKind = mode == .laterStack ? .later : proposal.kind
+            var heardCommand: String?
+            if kind == .task || kind == .note, let command = Self.spokenCommand(covering: evidence, tokens: tokens, commands: commands) {
+                kind = command.kind
+                heardCommand = command.reason
+            }
             let evidenceText = tokens.text(in: scalars, keeping: Array(evidence))
 
             var title = shownTitle
@@ -81,6 +100,7 @@ public struct OrganizerVerifier: Sendable {
                 title: title,
                 evidenceRange: tokens[evidence.lowerBound].range.lowerBound..<tokens[evidence.upperBound - 1].range.upperBound,
                 reason: "Apple Intelligence filed this from “\(Self.capped(SpokenText.trimmed(evidenceText), limit: 60))”"
+                    + (heardCommand.map { " · \($0)" } ?? "")
             )
             if kind != .note, let date = spokenDate(for: proposal, evidence: evidence, tokens: tokens, clauses: clauses, parser: parser) {
                 candidate.dueDate = date.date
@@ -95,6 +115,35 @@ public struct OrganizerVerifier: Sendable {
             candidates.append(candidate)
         }
         return OrganizerOutput(engine: .appleIntelligence, candidates: candidates, dropped: dropped)
+    }
+
+    // MARK: - Spoken commands
+
+    private static let commandPhrases = [OV.laterMarkers, OV.reminderMarkers, OV.reminderLeadIns, OV.taskLeadIns, OV.noteLabels, OV.fillers]
+
+    /// True when these words only say where something goes ("add this to my stack", "remind me to",
+    /// "baad mein dekhna") and name nothing to remember.
+    static func isOnlyCommand(_ range: Range<Int>, tokens: [SpokenToken]) -> Bool {
+        var i = range.lowerBound
+        while i < range.upperBound {
+            if let end = commandPhrases.compactMap({ $0.longestMatch(in: tokens, at: i, limit: range.upperBound) }).max() {
+                i = end
+            } else if OV.stopwords.contains(tokens[i].key) {
+                i += 1
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// The rules organizer's Later or Reminder item that holds most of these words, if it heard one.
+    static func spokenCommand(covering evidence: Range<Int>, tokens: [SpokenToken], commands: [OrganizerCandidate]) -> OrganizerCandidate? {
+        let content = evidence.filter { !OV.stopwords.contains(tokens[$0].key) }
+        guard !content.isEmpty else { return nil }
+        return commands.first { command in
+            content.filter { command.evidenceRange.contains(tokens[$0].range.lowerBound) }.count * 2 > content.count
+        }
     }
 
     // MARK: - Anchoring

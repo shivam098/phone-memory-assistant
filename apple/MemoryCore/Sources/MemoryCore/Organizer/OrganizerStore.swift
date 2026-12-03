@@ -1,7 +1,7 @@
 import Foundation
 import Combine
 
-/// Encrypted store for lists, organized items and capture records (`docs/product-spec.md` §17.5).
+/// Encrypted store for lists, organized items and capture records (`docs/product-spec.md`, Organized store).
 ///
 /// Ported from AI Note Taker's task store, with its data-loss flaws fixed:
 /// - a file that can't be read is never reseeded or overwritten; saving stays blocked until you choose

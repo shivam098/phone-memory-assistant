@@ -126,6 +126,16 @@ final class SpokenDateParserTests: XCTestCase {
         XCTAssertNil(parser.parse("read chapter 12"))
     }
 
+    func testRepeatingTimesAreNotOneDate() {
+        XCTAssertNil(parser.parse("a habit tracker that texts me every morning"))
+        XCTAssertNil(parser.parse("water the plants every Sunday at 9 am"))
+        XCTAssertNil(parser.parse("har subah yoga karna"))
+        XCTAssertNil(parser.parse("roz shaam 7 baje walk"))
+        assertParses("take my medicine every day at 9 pm", d(3, 12, 21), hasTime: true)
+        assertParses("call her tomorrow at 5", d(3, 13, 17), hasTime: true)
+        assertParses("ask Hari on Friday", d(3, 14), hasTime: false)
+    }
+
     func testReportsTheWordsItUsed() throws {
         let text = "call the bank tomorrow at 5 pm please"
         let tokens = SpokenTokenizer.tokenize(text)
