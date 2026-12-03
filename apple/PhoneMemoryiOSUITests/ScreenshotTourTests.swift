@@ -12,6 +12,9 @@ import XCTest
 ///   on-device speech models; see `DebugHooks`).
 /// - `PM_LONG_AUDIO_FILES`: a long WAV for `test08`, so the app can be killed mid-capture.
 /// - `PM_LATE_ENGINE_AUDIO_FILES`: WAVs of at least 5 seconds for the second half of `test11`.
+/// - `test12` takes two reminders due in a minute in `PM_AUDIO_FILES` ("Remind me to stretch …", then
+///   "Remind me to drink water …") with `PM_ORGANIZER=rulesOnly`, and switches Time Sensitive off and back on
+///   in Settings.
 @MainActor
 final class ScreenshotTourTests: XCTestCase {
     private var env: [String: String] { ProcessInfo.processInfo.environment }
@@ -619,7 +622,155 @@ final class ScreenshotTourTests: XCTestCase {
         snap("113-next-capture-filed")
     }
 
+    /// Reminders are Time Sensitive (spec: Items and reminders). One that comes due on the Lock Screen is shown
+    /// as Time Sensitive. After Time Sensitive is switched off for Phone Memory in Settings, Capture settings
+    /// says so and the next reminder is shown as an ordinary notification; the switch is turned back on at the
+    /// end. This is how the Simulator presents them; a Focus, the scheduled summary and a really locked iPhone
+    /// need a device. Run with PM_ORGANIZER=rulesOnly and two "in 1 minute" reminders in PM_AUDIO_FILES.
+    func test12_TimeSensitiveReminder() {
+        let app = makeApp()
+        launchSettled(app)
+        XCTAssertTrue(app.buttons["captureButton"].waitForExistence(timeout: 20))
+        allowReminderNotifications(app)
+        XCTAssertTrue(
+            captureSettingsShow(app, "Reminders are Time Sensitive", snapName: "120-capture-settings-time-sensitive"),
+            "Capture settings don't say reminders are Time Sensitive"
+        )
+
+        captureReminder(app, titled: "Stretch")
+        snap("121-stretch-reminder-filed")
+        if let alert = reminderOnLockScreen(titled: "Stretch", snapName: "122-lock-screen-time-sensitive") {
+            XCTAssertTrue(alert.label.contains("TIME SENSITIVE"), "The reminder isn't Time Sensitive: \(alert.label)")
+        }
+        unlock()
+
+        XCTAssertTrue(setTimeSensitive(false, snapName: "123-settings-time-sensitive-off"), "Couldn't switch Time Sensitive off")
+        app.activate()
+        XCTAssertTrue(app.buttons["captureButton"].waitForExistence(timeout: 20))
+        XCTAssertTrue(
+            captureSettingsShow(app, "Time Sensitive is off in Settings", snapName: "124-capture-settings-time-sensitive-off"),
+            "Capture settings don't say Time Sensitive is off"
+        )
+
+        captureReminder(app, titled: "Drink water")
+        if let alert = reminderOnLockScreen(titled: "Drink water", snapName: "125-lock-screen-ordinary") {
+            XCTAssertFalse(alert.label.contains("TIME SENSITIVE"), "Still Time Sensitive with it off in Settings: \(alert.label)")
+        }
+        unlock()
+        XCTAssertTrue(setTimeSensitive(true, snapName: "126-settings-time-sensitive-on"), "Couldn't switch Time Sensitive back on")
+    }
+
     // MARK: - Helpers
+
+    /// Taps the microphone and waits until a reminder titled `title` is filed.
+    private func captureReminder(_ app: XCUIApplication, titled title: String) {
+        let button = app.buttons["captureButton"]
+        let cards = app.descendants(matching: .any).matching(identifier: "justCapturedCard")
+        let before = cards.count
+        button.tap()
+        // A first capture asks for speech recognition; after Allow, a fresh press starts listening.
+        if XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch.waitForExistence(timeout: 3) {
+            allowSystemAlert(timeout: 1)
+            allowSystemAlert(timeout: 3)
+            sleep(1)
+            button.tap()
+        }
+        XCTAssertTrue(waitForCount(cards, atLeast: before + 1, timeout: 90), "The '\(title)' capture wasn't filed")
+        let item = app.buttons.matching(NSPredicate(
+            format: "identifier == 'capturedItem' AND label BEGINSWITH %@", title
+        )).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 10), "No reminder '\(title)' was filed")
+    }
+
+    /// Locks the iPhone, shows the Lock Screen and waits for the reminder titled `title` to come due there.
+    private func reminderOnLockScreen(titled title: String, snapName: String) -> XCUIElement? {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        // The Live Activity shows the title too, but not after "Reminder, ".
+        let alert = springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Reminder, \(title)")).firstMatch
+        let arrived = alert.waitForExistence(timeout: 150)
+        snap(snapName)
+        saveHierarchy(springboard, snapName)
+        XCTAssertTrue(arrived, "The '\(title)' reminder didn't show on the Lock Screen")
+        return arrived ? alert : nil
+    }
+
+    /// Settings › Apps › Phone Memory › Notifications › Time Sensitive Notifications. Returns whether the switch
+    /// ended up `on`.
+    private func setTimeSensitive(_ on: Bool, snapName: String) -> Bool {
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.launch()
+        defer { settings.terminate() }
+        let timeSensitive = settings.switches["TIME_SENSITIVE_NOTIFICATIONS_ID"].firstMatch
+        if !timeSensitive.waitForExistence(timeout: 3) {
+            let apps = settings.buttons["com.apple.settings.apps"].firstMatch
+            _ = settings.buttons["com.apple.settings.general"].firstMatch.waitForExistence(timeout: 10)
+            // Settings' list loads lazily, so Apps only exists once it's scrolled near.
+            for _ in 0..<6 where !(apps.exists && apps.isHittable) {
+                settings.swipeUp()
+                sleep(1)
+            }
+            guard apps.exists else {
+                saveHierarchy(settings, "\(snapName)-no-apps")
+                return false
+            }
+            apps.tap()
+            let phoneMemory = settings.buttons.matching(NSPredicate(format: "label CONTAINS 'Phone Memory'")).firstMatch
+            _ = phoneMemory.waitForExistence(timeout: 5)
+            for _ in 0..<8 where !(phoneMemory.exists && phoneMemory.isHittable) {
+                settings.swipeUp()
+                sleep(1)
+            }
+            guard phoneMemory.exists else {
+                saveHierarchy(settings, "\(snapName)-no-phone-memory")
+                return false
+            }
+            phoneMemory.tap()
+            let notifications = settings.buttons["NOTIFICATIONS"].firstMatch
+            guard notifications.waitForExistence(timeout: 5) else {
+                saveHierarchy(settings, "\(snapName)-no-notifications")
+                return false
+            }
+            notifications.tap()
+            guard timeSensitive.waitForExistence(timeout: 5) else {
+                saveHierarchy(settings, "\(snapName)-no-switch")
+                return false
+            }
+        }
+        let wanted = on ? "1" : "0"
+        if timeSensitive.value as? String != wanted {
+            let toggle = timeSensitive.switches.firstMatch
+            (toggle.exists ? toggle : timeSensitive).tap()
+            sleep(1)
+        }
+        snap(snapName)
+        return timeSensitive.value as? String == wanted
+    }
+
+    /// Opens Capture settings, looks for a line beginning with `text`, then goes back.
+    private func captureSettingsShow(_ app: XCUIApplication, _ text: String, snapName: String) -> Bool {
+        let settings = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Capture settings'")).firstMatch
+        guard settings.waitForExistence(timeout: 5) else { return false }
+        settings.tap()
+        sleep(1)
+        let line = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+        for _ in 0..<5 where !(line.exists && line.isHittable) {
+            app.swipeUp()
+            sleep(1)
+        }
+        let shown = line.waitForExistence(timeout: 5)
+        snap(snapName)
+        if !shown { saveHierarchy(app, snapName) }
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        sleep(1)
+        return shown
+    }
 
     private func openControlCenter(_ springboard: XCUIApplication) {
         let start = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.005))
