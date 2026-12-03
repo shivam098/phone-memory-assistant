@@ -452,4 +452,86 @@ final class QuickCaptureWorkspaceTests: XCTestCase {
         XCTAssertEqual(relaunched.sources.first { $0.id == other }?.segments.first?.text, "buy milk")
         XCTAssertEqual(relaunched.sources.filter { $0.id == id }.count, 1)
     }
+
+    func testOnlyANewerStagedCopyReplacesTheVaultCopy() throws {
+        let dir = OrganizerFixture.scratchDirectory("workspace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = InMemoryKeyMaterialStore()
+        let ws = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        let started = Date()
+        func spoken(_ id: UUID, _ text: String) -> Source {
+            Source.quickCapture(id: id, createdAt: started, text: text, producer: "t", durationMs: 900)
+        }
+        func relaunchedText(_ id: UUID) throws -> String? {
+            let relaunched = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+            return relaunched.sources.first { $0.id == id }?.segments.first?.text
+        }
+
+        // Killed after the finished transcript was saved but before its checkpoint was discarded.
+        let finished = UUID()
+        try ws.checkpointQuickCapture(spoken(finished, "remind me to"))
+        try ws.vault.saveSource(spoken(finished, "remind me to call mom at 6"))
+        XCTAssertEqual(try relaunchedText(finished), "remind me to call mom at 6")
+
+        // A checkpoint merged at unlock is replaced by a later one, and then by the finished transcript.
+        let spokenWhileUnlocking = UUID()
+        try ws.checkpointQuickCapture(spoken(spokenWhileUnlocking, "buy"))
+        XCTAssertEqual(try relaunchedText(spokenWhileUnlocking), "buy")
+        try ws.checkpointQuickCapture(spoken(spokenWhileUnlocking, "buy milk"))
+        XCTAssertEqual(try relaunchedText(spokenWhileUnlocking), "buy milk")
+        keys.setDeviceLocked(true)
+        ws.handleVaultLockTransition(locked: true)
+        XCTAssertEqual(try ws.saveQuickCapture(spoken(spokenWhileUnlocking, "buy milk and eggs")), .stagedWhileLocked)
+        keys.setDeviceLocked(false)
+        XCTAssertEqual(try relaunchedText(spokenWhileUnlocking), "buy milk and eggs")
+
+        // A corrected transcript isn't replaced by a copy staged before the correction.
+        ws.refreshAll()
+        let segment = try XCTUnwrap(ws.sources.first { $0.id == spokenWhileUnlocking }?.segments.first)
+        try ws.vault.stageSourceWhileLocked(spoken(spokenWhileUnlocking, "buy milk and eggs"))
+        try ws.correctSegment(sourceId: spokenWhileUnlocking, segmentId: segment.id, newText: "buy oat milk and eggs")
+        XCTAssertEqual(try relaunchedText(spokenWhileUnlocking), "buy oat milk and eggs")
+    }
+
+    func testStagedCopyIsKeptUntilTheJournalIsWritten() throws {
+        let dir = OrganizerFixture.scratchDirectory("workspace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = InMemoryKeyMaterialStore()
+        let ws = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        keys.setDeviceLocked(true)
+        ws.handleVaultLockTransition(locked: true)
+        let id = UUID()
+        try ws.checkpointQuickCapture(Source.quickCapture(id: id, createdAt: Date(), text: "call the bank", producer: "t", durationMs: 900))
+        keys.setDeviceLocked(false)
+
+        // The journal can't be written: the merge fails and the staged copy stays.
+        let vaultDir = ws.vault.directory
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: vaultDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vaultDir.path) }
+        XCTAssertThrowsError(try ws.vault.unlockAndLoad())
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vaultDir.path)
+
+        let relaunched = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        XCTAssertEqual(relaunched.sources.first { $0.id == id }?.segments.first?.text, "call the bank")
+    }
+
+    func testForgottenTranscriptIsNotBroughtBackByAStagedCopy() throws {
+        let dir = OrganizerFixture.scratchDirectory("workspace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = InMemoryKeyMaterialStore()
+        let ws = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        let id = UUID()
+        let source = Source.quickCapture(id: id, createdAt: Date(), text: "private thought", producer: "t", durationMs: 900)
+        try ws.checkpointQuickCapture(source)
+        try ws.vault.saveSource(source)
+        try ws.forgetSource(id: id)
+        let stagedDir = ws.vault.directory.appendingPathComponent("staged-sealed")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stagedDir.path), [], "leftover checkpoint deleted")
+
+        // A copy staged after the forget (a capture still finishing) is ignored and removed at the merge.
+        try ws.vault.stageSourceWhileLocked(source, isCheckpoint: true)
+        let relaunched = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        XCTAssertNil(relaunched.sources.first { $0.id == id })
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stagedDir.path), [])
+    }
 }

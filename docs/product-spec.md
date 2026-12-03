@@ -543,7 +543,13 @@ is closed before unlock:
 1. **Listening starts** in the app's process without unlocking: the haptic, the
    microphone indicator and the Live Activity.
 2. **Checkpoints.** What was heard so far is sealed to the vault's public key
-   every 4 seconds and staged under Complete Unless Open (class B).
+   every 4 seconds and staged under Complete Unless Open (class B). Each
+   checkpoint is numbered. At the merge, a staged copy replaces the vault's copy
+   only if it is newer: a later checkpoint, or the finished transcript in place
+   of a checkpoint. A finished or corrected transcript is never replaced. A
+   staged file is deleted only after the journal that holds it is written, and
+   a forgotten transcript leaves a content-free tombstone, so a leftover copy
+   can't bring it back.
 3. **Organizing.** At Stop, the selected organizer runs in memory. Spoken list
    names are matched against the default lists for display, then against the
    real lists when the capture is filed.

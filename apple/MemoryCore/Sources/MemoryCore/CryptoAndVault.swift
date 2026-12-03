@@ -273,7 +273,17 @@ public enum ProtectedFileSystem {
 public final class EncryptedVault: @unchecked Sendable {
     private enum JournalEntry: Codable {
         case upsertSource(Source)
+        /// A forgotten source; staged copies of it are never merged back.
         case deleteSource(UUID)
+        /// The source's copy is a checkpoint of a capture that was still being spoken, so a later
+        /// checkpoint or the finished transcript may replace it.
+        case checkpointCopy(UUID, sequence: Int64)
+    }
+
+    /// A staged copy: a finished source (`checkpoint == nil`) or a checkpoint taken while it was spoken.
+    private struct StagedSource: Codable {
+        var source: Source
+        var checkpoint: Int64?
     }
 
     private let lockQueue = NSLock()
@@ -287,6 +297,9 @@ public final class EncryptedVault: @unchecked Sendable {
     private let audioDir: URL
 
     private var sourcesMap: [UUID: Source] = [:]
+    private var checkpointCopies: [UUID: Int64] = [:]
+    private var forgottenIds: Set<UUID> = []
+    private var lastCheckpointSequence: Int64 = 0
     private var isOpenState: Bool = false
 
     public init(directory: URL, keyStore: KeyMaterialStore) throws {
@@ -344,15 +357,24 @@ public final class EncryptedVault: @unchecked Sendable {
             let plain = try AesGcmBox.open(raw, keyData: keyData, aad: Data("journal-v1".utf8))
             let entries = try JSONDecoder().decode([JournalEntry].self, from: plain)
             var rebuilt: [UUID: Source] = [:]
+            var checkpoints: [UUID: Int64] = [:]
+            var forgotten = Set<UUID>()
             for e in entries {
                 switch e {
                 case .upsertSource(let src): rebuilt[src.id] = src
-                case .deleteSource(let id): rebuilt.removeValue(forKey: id)
+                case .deleteSource(let id):
+                    rebuilt.removeValue(forKey: id)
+                    forgotten.insert(id)
+                case .checkpointCopy(let id, let sequence): checkpoints[id] = sequence
                 }
             }
             sourcesMap = rebuilt
+            checkpointCopies = checkpoints.filter { rebuilt[$0.key] != nil }
+            forgottenIds = forgotten
         } else {
             sourcesMap = [:]
+            checkpointCopies = [:]
+            forgottenIds = []
         }
         isOpenState = true
         try mergeStagedLockedOutputsLocked(vaultKey: keyData)
@@ -363,24 +385,42 @@ public final class EncryptedVault: @unchecked Sendable {
         lockQueue.lock()
         defer { lockQueue.unlock() }
         sourcesMap.removeAll()
+        checkpointCopies.removeAll()
+        forgottenIds.removeAll()
         isOpenState = false
     }
 
     /// Seals a Source generated while locked (Class B staging) using only the vault's P-256 public key.
-    /// Staging the same source again replaces its earlier sealed copy.
-    public func stageSourceWhileLocked(_ source: Source) throws {
-        let sealed = try sealForUnlock(try JSONEncoder().encode(source))
+    /// Staging the same source again replaces its earlier sealed copy. A checkpoint (`isCheckpoint`) is a
+    /// thought still being spoken: it never replaces a finished or corrected copy at the merge.
+    public func stageSourceWhileLocked(_ source: Source, isCheckpoint: Bool = false) throws {
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        var sequence: Int64?
+        if isCheckpoint {
+            lastCheckpointSequence = max(Int64(Date().timeIntervalSince1970 * 1000), lastCheckpointSequence + 1)
+            sequence = lastCheckpointSequence
+        }
+        let sealed = try sealForUnlock(try JSONEncoder().encode(StagedSource(source: source, checkpoint: sequence)))
         try ProtectedFileSystem.writeProtected(sealed, to: stagedFile(for: source), protection: .classBCompleteUnlessOpen)
     }
 
-    /// Drops the sealed staged copy of a source that has since been saved directly (so the older copy
-    /// can't replace it at the next merge).
+    /// Drops the sealed staged copy of a source that has since been saved directly.
     public func discardStagedCopy(of source: Source) {
-        try? FileManager.default.removeItem(at: stagedFile(for: source))
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        deleteStagedFilesLocked(for: source.id)
     }
 
     private func stagedFile(for source: Source) -> URL {
         stagedDir.appendingPathComponent("\(source.createdAt)-\(source.id.uuidString).stage")
+    }
+
+    private func deleteStagedFilesLocked(for id: UUID) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: stagedDir, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.lastPathComponent.hasSuffix("-\(id.uuidString).stage") {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     /// Seals bytes to the vault's P-256 public key. Works while the iPhone is locked (after the first
@@ -401,23 +441,50 @@ public final class EncryptedVault: @unchecked Sendable {
         return try HybridVaultSealer.openWithPrivateKey(sealed, recipientPrivateKeyRaw: privKey)
     }
 
+    /// Moves copies staged while locked into the journal. A staged copy replaces the vault's copy only when
+    /// it is newer: a finished transcript replaces a checkpoint and a later checkpoint an earlier one, but
+    /// nothing replaces a finished or corrected source or brings back a forgotten one. Staged files are
+    /// deleted only after the journal is written, and an unreadable one is left for a later attempt.
     private func mergeStagedLockedOutputsLocked(vaultKey: Data) throws {
         guard let privKey = try keyStore.loadKey(account: hybridPrivAccount, tier: .vaultUnlockedOnly) else { return }
-        let files = (try? FileManager.default.contentsOfDirectory(at: stagedDir, includingPropertiesForKeys: nil)) ?? []
+        let files = ((try? FileManager.default.contentsOfDirectory(at: stagedDir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "stage" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !files.isEmpty else { return }
+        var merged: [URL] = []
         var changed = false
-        for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            guard file.pathExtension == "stage" else { continue }
-            let raw = try Data(contentsOf: file)
-            let plain = try HybridVaultSealer.openWithPrivateKey(raw, recipientPrivateKeyRaw: privKey)
-            let stagedSource = try JSONDecoder().decode(Source.self, from: plain)
-            sourcesMap[stagedSource.id] = stagedSource
-            try? FileManager.default.removeItem(at: file)
+        for file in files {
+            guard let raw = try? Data(contentsOf: file),
+                  let plain = try? HybridVaultSealer.openWithPrivateKey(raw, recipientPrivateKeyRaw: privKey),
+                  let staged = Self.decodeStaged(plain) else { continue }
+            merged.append(file)
+            let id = staged.source.id
+            guard !forgottenIds.contains(id) else { continue }
+            let isNewer: Bool
+            if sourcesMap[id] == nil {
+                isNewer = true
+            } else if let current = checkpointCopies[id] {
+                isNewer = staged.checkpoint.map { $0 > current } ?? true
+            } else {
+                isNewer = false
+            }
+            guard isNewer else { continue }
+            sourcesMap[id] = staged.source
+            checkpointCopies[id] = staged.checkpoint
             changed = true
         }
         if changed {
             try persistJournalLocked(vaultKey: vaultKey)
         }
+        for file in merged {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    private static func decodeStaged(_ plain: Data) -> StagedSource? {
+        if let staged = try? JSONDecoder().decode(StagedSource.self, from: plain) { return staged }
+        // Copies staged before versions were recorded count as the earliest checkpoint.
+        return (try? JSONDecoder().decode(Source.self, from: plain)).map { StagedSource(source: $0, checkpoint: 0) }
     }
 
     public func sources() throws -> [Source] {
@@ -440,6 +507,8 @@ public final class EncryptedVault: @unchecked Sendable {
         guard isOpenState else { throw VaultError.locked }
         let vaultKey = try ensureVaultKeyUnlocked()
         sourcesMap[source.id] = source
+        checkpointCopies.removeValue(forKey: source.id)
+        forgottenIds.remove(source.id)
         try persistJournalLocked(vaultKey: vaultKey)
     }
 
@@ -460,6 +529,7 @@ public final class EncryptedVault: @unchecked Sendable {
         src.segments[idx] = seg
         src.revision += 1
         sourcesMap[sourceId] = src
+        checkpointCopies.removeValue(forKey: sourceId)
         try persistJournalLocked(vaultKey: vaultKey)
         return src
     }
@@ -470,8 +540,11 @@ public final class EncryptedVault: @unchecked Sendable {
         guard isOpenState else { throw VaultError.locked }
         let vaultKey = try ensureVaultKeyUnlocked()
         sourcesMap.removeValue(forKey: sourceId)
+        checkpointCopies.removeValue(forKey: sourceId)
+        forgottenIds.insert(sourceId)
         deleteAudioFilesLocked(for: sourceId)
         try persistJournalLocked(vaultKey: vaultKey)
+        deleteStagedFilesLocked(for: sourceId)
     }
 
     @discardableResult
@@ -570,7 +643,12 @@ public final class EncryptedVault: @unchecked Sendable {
     }
 
     private func persistJournalLocked(vaultKey: Data) throws {
-        let entries = sortedSourcesLocked().reversed().map { JournalEntry.upsertSource($0) }
+        var entries = sortedSourcesLocked().reversed().map { JournalEntry.upsertSource($0) }
+        entries += checkpointCopies
+            .filter { sourcesMap[$0.key] != nil }
+            .sorted { $0.key.uuidString < $1.key.uuidString }
+            .map { JournalEntry.checkpointCopy($0.key, sequence: $0.value) }
+        entries += forgottenIds.sorted { $0.uuidString < $1.uuidString }.map { JournalEntry.deleteSource($0) }
         let encoded = try JSONEncoder().encode(entries)
         let sealed = try AesGcmBox.seal(encoded, keyData: vaultKey, aad: Data("journal-v1".utf8))
         try ProtectedFileSystem.writeProtected(sealed, to: journalFile, protection: .classAComplete)
@@ -580,6 +658,8 @@ public final class EncryptedVault: @unchecked Sendable {
         lockQueue.lock()
         defer { lockQueue.unlock() }
         sourcesMap.removeAll()
+        checkpointCopies.removeAll()
+        forgottenIds.removeAll()
         isOpenState = false
         try? FileManager.default.removeItem(at: journalFile)
         try? FileManager.default.removeItem(at: hybridPubFile)

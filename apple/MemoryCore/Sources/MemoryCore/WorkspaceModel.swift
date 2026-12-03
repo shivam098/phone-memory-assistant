@@ -566,7 +566,8 @@ public final class MemoryWorkspaceModel: ObservableObject {
         if vault.isUnlocked {
             do {
                 try vault.saveSource(source)
-                // A checkpoint sealed while it was being spoken is older than this copy.
+                // A checkpoint sealed while it was being spoken is older than this copy (the merge would
+                // skip it anyway).
                 vault.discardStagedCopy(of: source)
                 refreshAll()
                 return .saved
@@ -585,7 +586,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
     public func checkpointQuickCapture(_ source: Source) throws {
         let text = source.segments.map(\.text).joined(separator: "\n")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= kMaxTextBytes else { return }
-        try vault.stageSourceWhileLocked(source)
+        try vault.stageSourceWhileLocked(source, isCheckpoint: true)
     }
 
     public func importFile(from url: URL, allowForgottenReimport: Bool = false) throws {
