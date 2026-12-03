@@ -124,6 +124,8 @@ final class SpokenDateParserTests: XCTestCase {
         XCTAssertNil(parser.parse("buy 5 apples"))
         XCTAssertNil(parser.parse("may i borrow the book"))
         XCTAssertNil(parser.parse("read chapter 12"))
+        let tokens = SpokenTokenizer.tokenize("call Mom in the morning. 9 stamps for the parcel")
+        XCTAssertNil(parser.parse(tokens: tokens, in: 5..<tokens.count))
     }
 
     func testRepeatingTimesAreNotOneDate() {
@@ -131,7 +133,10 @@ final class SpokenDateParserTests: XCTestCase {
         XCTAssertNil(parser.parse("water the plants every Sunday at 9 am"))
         XCTAssertNil(parser.parse("har subah yoga karna"))
         XCTAssertNil(parser.parse("roz shaam 7 baje walk"))
-        assertParses("take my medicine every day at 9 pm", d(3, 12, 21), hasTime: true)
+        XCTAssertNil(parser.parse("take my medicine every day at 9 pm"))
+        XCTAssertNil(parser.parse("take my medicine at 9 pm every day"))
+        XCTAssertNil(parser.parse("paani dena 9 baje har somvar"))
+        assertParses("water every plant at 9 pm", d(3, 12, 21), hasTime: true)
         assertParses("call her tomorrow at 5", d(3, 13, 17), hasTime: true)
         assertParses("ask Hari on Friday", d(3, 14), hasTime: false)
     }

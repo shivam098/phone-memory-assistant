@@ -158,7 +158,9 @@ it plus `Offline`.
    and "Read the paper on Transformers" in the Later stack. Tap an item to edit
    it (notes, subtasks, due date, list), use its menu to re-file it, or
    **Undo** the capture. **You said** shows the transcript, which is also in
-   Notebook.
+   Notebook. Each reminder uses its own spoken time: two requests to stretch
+   tomorrow, one at 9 am and one at 9 pm, can both be filed. Repeats such as
+   "at 9 am every Monday" stay undated rather than firing once.
 4. Put it within reach:
    - **Action button:** Settings › Action Button › Controls › **Capture
      thought** (or **Add to Later stack**). Press to talk; press again to stop.

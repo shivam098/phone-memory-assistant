@@ -134,6 +134,77 @@ final class OrganizerVerifierTests: XCTestCase {
         XCTAssertEqual(out.dropped, [])
     }
 
+    func testTrailingRepeatIsNotAOneOffInEitherOrganizer() {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let friday = utc.date(from: DateComponents(year: 2025, month: 3, day: 14, hour: 5))!
+        let text = "Remind me to water the plants at 9 am every Monday and remind me to stretch at 9 pm"
+        let verified = OrganizerVerifier(now: friday, calendar: utc).verify([
+            ModelProposal(kind: .reminder, title: "Water the plants", quote: "water the plants at 9 am", when: "at 9 am"),
+            ModelProposal(kind: .reminder, title: "Stretch", quote: "stretch")
+        ], transcript: text)
+        for out in [RulesOrganizer(now: friday, calendar: utc).organize(text), verified] {
+            XCTAssertEqual(out.candidates.map(\.kind), [.reminder, .reminder])
+            let expected: [Date?] = [nil, utc.date(bySettingHour: 21, minute: 0, second: 0, of: friday)]
+            XCTAssertEqual(out.candidates.map(\.dueDate), expected)
+            XCTAssertEqual(out.candidates.map(\.remindAt), expected)
+            XCTAssertEqual(out.dropped, [])
+        }
+    }
+
+    func testTimeFromAnotherReminderInTheSentenceIsNotEvidence() {
+        let text = "Remind me to water the plants and remind me to stretch at 9 pm"
+        let verified = verifier.verify([
+            ModelProposal(kind: .reminder, title: "Water the plants", quote: "water the plants", when: "at 9 pm"),
+            ModelProposal(kind: .reminder, title: "Stretch", quote: "stretch", when: "at 9 pm")
+        ], transcript: text)
+        for out in [RulesOrganizer(now: OrganizerFixture.now, calendar: OrganizerFixture.calendar).organize(text), verified] {
+            XCTAssertEqual(out.candidates.map(\.title), ["Water the plants", "Stretch"])
+            XCTAssertEqual(out.candidates.map(\.remindAt), [nil, OrganizerFixture.date(2025, 3, 12, 21)])
+            XCTAssertNil(out.candidates.first?.dueDate)
+        }
+
+        let broadQuote = verifier.verify([
+            ModelProposal(kind: .reminder, title: "Water the plants", quote: text, when: "at 9 pm")
+        ], transcript: text)
+        XCTAssertEqual(broadQuote.candidates.map(\.title), ["Water the plants"])
+        XCTAssertEqual(broadQuote.candidates.first.flatMap { slice(text, $0) }, "Remind me to water the plants")
+        XCTAssertNil(broadQuote.candidates.first?.remindAt)
+    }
+
+    func testRepeatedShortQuotesUseTheTimeOfEachActualOccurrence() {
+        let text = "Remind me to stretch tomorrow at 9 am and remind me to stretch tomorrow at 9 pm"
+        func stretch(_ when: String?) -> ModelProposal {
+            ModelProposal(kind: .reminder, title: "Stretch", quote: "stretch", when: when)
+        }
+        let evening = stretch("tomorrow at 9 pm")
+        let out = verifier.verify([evening, stretch("tomorrow at 9 am"), evening], transcript: text)
+        XCTAssertEqual(out.candidates.map(\.remindAt), [
+            OrganizerFixture.date(2025, 3, 13, 21), OrganizerFixture.date(2025, 3, 13, 9)
+        ])
+        let stretches = SpokenTokenizer.tokenize(text).filter { $0.raw == "stretch" }
+        XCTAssertEqual(out.candidates.map(\.evidenceRange), stretches.reversed().map(\.range))
+        XCTAssertEqual(out.dropped, [])
+
+        for when in [nil, "tomorrow at 9", "tomorrow at 5 pm"] {
+            let ambiguous = verifier.verify([stretch(when)], transcript: text)
+            XCTAssertEqual(ambiguous.candidates, [])
+            XCTAssertEqual(ambiguous.dropped, ["Stretch"])
+        }
+    }
+
+    func testOneActionWithCompetingClocksDoesNotVerifyTwoOccurrences() {
+        let text = "Remind me to stretch tomorrow at 9 am or at 9 pm"
+        let rules = RulesOrganizer(now: OrganizerFixture.now, calendar: OrganizerFixture.calendar).organize(text)
+        XCTAssertEqual(rules.candidates.map(\.kind), [.reminder])
+        XCTAssertNil(rules.candidates.first?.dueDate)
+        let verified = verifier.verify(["at 9 am", "at 9 pm"].map {
+            ModelProposal(kind: .reminder, title: "Stretch", quote: "stretch", when: $0)
+        }, transcript: text)
+        XCTAssertTrue(verified.candidates.isEmpty)
+        XCTAssertEqual(verified.dropped, ["Stretch", "Stretch"])
+    }
+
     func testListNamesMustExistOrBeSpoken() {
         let text = "add sunscreen to my packing list and buy stamps"
         let out = verifier.verify([
