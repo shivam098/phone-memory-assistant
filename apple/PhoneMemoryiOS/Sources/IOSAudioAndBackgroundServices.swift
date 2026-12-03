@@ -99,6 +99,8 @@ public final class IOSAudioCaptureController: ObservableObject {
     @Published public private(set) var elapsedSeconds: Int = 0
     @Published public private(set) var lastInterruptionReason: EndReason?
     @Published public private(set) var liveBookmarks: [PendingBookmark] = []
+    /// True while a speak-to-organize capture owns the microphone; the recorder then won't start.
+    public var isExternallyBusy: (@MainActor () -> Bool)?
 
     private let engine = AVAudioEngine()
     private var sessionController: CaptureSessionController?
@@ -177,6 +179,10 @@ public final class IOSAudioCaptureController: ObservableObject {
 
     public func startCapture() async {
         guard let workspace else { return }
+        if isExternallyBusy?() == true {
+            workspace.statusBanner = "Finish the spoken thought on the Speak tab first."
+            return
+        }
         let permitted = await AVAudioApplication.requestRecordPermission()
         guard permitted else {
             lastInterruptionReason = .permission

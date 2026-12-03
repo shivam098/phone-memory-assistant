@@ -18,7 +18,11 @@ Cards, Daily Digests, 1-day/7-day time-window Q&A with verified `EvidenceSpan`
 citations, and pluggable `LocalProvider` + BYOK `CloudProvider` (`Offline Only`,
 egress badges, zero silent fallback), verified in unit tests against shared
 `spec/fixtures/` JSON vectors. Speech and text model weights are imported
-separately. **Physical handset and device gates remain unverified**: OnePlus 8T
+separately. The iPhone app's first tab, **[Speak to organize](#try-speak-to-organize-iphone)**,
+turns a spoken thought into tasks, notes, Later items and reminders on the
+iPhone. It has an Action button and Lock Screen control, widgets, a Live
+Activity and App Shortcuts, and is validated in the iOS Simulator only.
+**Physical handset and device gates remain unverified**: OnePlus 8T
 validation (Step 1), physical iPhone validation, signed macOS distribution
 validation, battery measurements and Hindi/English/Hinglish recognition quality
 have not been run on attached hardware yet.
@@ -124,6 +128,57 @@ test data, not signed production distribution.
 xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryiOS -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 ```
+
+The Xcode project is generated from `apple/project.yml` (`cd apple && xcodegen`).
+
+## Try speak to organize (iPhone)
+
+Say what you're thinking; the iPhone organizes it
+([spec](docs/product-spec.md#speak-to-organize)). Speech and organizing run on
+the device, audio is never saved, and every result shows which organizer filed
+it plus `Offline`.
+
+1. Install `PhoneMemoryiOS` from Xcode with your own team. A free Personal Team
+   works: the only entitlement is the App Group `group.dev.phonememory.ios`,
+   and `PhoneMemoryWidgets` is the only extension. Open the app once while
+   unlocked; this creates the keys that locked capture needs.
+2. On **Speak**, tap the microphone and say, for example: "Remind me to call mom
+   tomorrow at 6 pm. I need to buy milk, and add this to my stack: read the
+   paper on Transformers." Tap again, or pause for 3 seconds, to stop. The first
+   capture asks for the microphone and speech recognition. On iOS 26, Speak may
+   first offer a one-time **Download speech model**.
+3. **Just captured** lists what was filed: a reminder "Call mom" tomorrow at
+   6:00 PM with a notification, a task "Buy milk" in the Inbox, and "Read the
+   paper on Transformers" in the Later stack. Tap an item to edit it (notes,
+   subtasks, due date, list), use its menu to re-file it, or **Undo** the
+   capture. **You said** shows the transcript, which is also in Notebook.
+4. Put it within reach:
+   - **Action button:** Settings › Action Button › Controls › **Capture
+     thought** (or **Add to Later stack**). Press to talk; press again to stop.
+   - **Lock Screen or Control Center:** add the **Capture thought** control.
+   - **Widgets:** **Capture a thought** for the Home Screen and the Lock
+     Screen.
+   - **Siri, Spotlight or Shortcuts:** "Capture a thought in Phone Memory", "Add
+     this to my stack in Phone Memory", "What's in my Later stack in Phone
+     Memory".
+5. **Locked iPhone.** A capture from the Action button or a Lock Screen control
+   is organized at once, and its reminders are scheduled at once. The Live
+   Activity shows what was heard and where it went. The items move into your
+   lists when you unlock, and closing the app before then doesn't lose them.
+
+Settings (the sliders button on Speak, or More › Capture settings):
+
+- **Language:** English (India) or Hindi + English.
+- **Silence auto-stop:** Off, 2, 3 or 5 seconds.
+- **Organizer:** Automatic, Apple Intelligence only or Rules only. Automatic
+  uses Apple Intelligence where it supports the language, otherwise the rules,
+  and says which.
+- **Haptics.**
+
+**Organized** holds the lists (create, rename, delete; tasks with subtasks),
+the Later stack and reminders. The earlier features remain: **Notebook**,
+**Ask**, and under **More** the Dictaphone and Companion recorder, Digest &
+cards, and Providers.
 
 ## Product direction
 

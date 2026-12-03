@@ -35,6 +35,16 @@ Start here for coding agents and new contributors on any machine.
     (iOS app with `AVAudioSession(.record)` only while active, lock-screen
     Pause/Stop/Bookmark controls, call/route pause without auto-resume,
     `BGProcessingTask` external-power queue, and Class A/B/C protection).
+  - Speak to organize (iOS first tab; [spec](docs/product-spec.md#speak-to-organize)):
+    - on-device speech, then the Apple Intelligence or rules organizer, files
+      Tasks, Notes, Later items and Reminders into lists;
+    - the organizer core (`RulesOrganizer`, `SpokenDateParser`,
+      `OrganizerVerifier`, `OrganizerStore`, locked staging) lives in
+      `apple/MemoryCore/Sources/MemoryCore/Organizer`;
+    - the app side is in `apple/PhoneMemoryiOS/Sources/QuickCapture` and
+      `Views`, plus `Shared` (compiled into the app and the widget);
+    - the `PhoneMemoryWidgets` extension holds the controls, widgets and Live
+      Activity.
   - Also present: `docs/` and `tools/fetch-models.mjs`.
 - **Planned layout:** `windows/` (Step 5: .NET 10 / WinUI 3 passing
   `spec/fixtures/`). Keep `:core` and `:app` at their paths.
@@ -78,6 +88,22 @@ Follow [the delivery sequence](docs/product-spec.md#delivery-sequence) unless to
 - **Evidence:** every claim resolves to a local `EvidenceSpan`; abstain rather
   than guess. Correction and Forget invalidate dependent cards, digests and
   indexes, and background work must not recreate them.
+- **Speak to organize:**
+  - Every organized item cites its transcript.
+  - Every result names its organizer and shows `Offline`. "Apple Intelligence
+    only" never substitutes the rules without the user's tap.
+  - Model output is verified (`OrganizerVerifier`); dates come only from
+    `SpokenDateParser`.
+  - A locked capture is organized in memory, schedules its reminders at once
+    and is sealed for unlock. It writes no plaintext to the app's files; only
+    the Live Activity and a reminder's notification show its words.
+  - The store never overwrites or reseeds a file it can't read.
+- **iOS signing (free Personal Team):**
+  - The only entitlement is the App Group `group.dev.phonememory.ios`.
+  - The only extension is `PhoneMemoryWidgets` (each extension costs an App
+    ID).
+  - No Siri, push, iCloud, time-sensitive notification or network-extension
+    entitlements; App Intents need none.
 
 ## Commands
 

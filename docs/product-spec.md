@@ -18,6 +18,12 @@ per capability, with no silent fallback in either direction. A
 [repository and development blueprint](#cross-platform-repository-and-development)
 covers Android, iOS, macOS and Windows.
 
+**Added since (iOS).** [Speak to organize](#speak-to-organize): one press of
+the Action button, a control, a widget, Siri or the app captures a spoken
+thought. It is transcribed and organized on the iPhone into tasks, notes,
+Later items and reminders. This absorbs the former AI Note Taker app's lists
+and tasks.
+
 | Status | How to use this spec |
 | --- | --- |
 | **MUST** | The first release (R1) is complete with **Offline Only** switched on. Both capture modes, transcription, time-window search and short, cited answers must work **on device** in Hindi, English and code-switched Hinglish. Cloud providers are opt-in additions; they never substitute for missing local capability. The flows, safeguards and R1 checklist below are requirements; text search alone is not a pass. |
@@ -42,7 +48,9 @@ Q&A with coverage banners and verified `EvidenceSpan` citations, `LocalProvider`
 and BYOK `CloudProvider` (`Offline Only`, egress badges, zero silent fallback,
 and separate `offline` default vs `cloud` Android flavors). `spec/fixtures/`
 provides shared conformance vectors run by both `:core` and `apple/MemoryCore`,
-and `apple/` includes `MemoryCore`, `PhoneMemoryMac` and `PhoneMemoryiOS`.
+and `apple/` includes `MemoryCore`, `PhoneMemoryMac` and `PhoneMemoryiOS`
+(with [speak to organize](#speak-to-organize) and the `PhoneMemoryWidgets`
+extension).
 Nothing has been validated on a physical handset yet (neither the OnePlus 8T nor
 a physical iPhone has been attached). All-day capture, overnight transcription,
 battery use, signed macOS distribution checks and R1 language and insight
@@ -89,6 +97,13 @@ Port guides: [Android](#android) · [iOS](#ios) · [macOS](#macos) ·
    answers, cards and digests, and rebuild from the corrected version.
    **Forget** previews the local items affected and removes the source, its
    audio and what the app derived from it.
+7. **Speak it, get it organized (iPhone).** One press of the Action button, a
+   Lock Screen or Control Center control, a widget, Siri or the app starts
+   listening; the next press stops. What was said is transcribed on the iPhone.
+   It is filed as tasks (in lists, with notes, subtasks and due dates), notes,
+   Later items ("add this to my stack", "baad mein dekhna") and reminders. Each
+   item cites the words it came from, and one tap re-files, edits or undoes it.
+   See [Speak to organize](#speak-to-organize).
 
 Saved notes, imports and transcripts appear in one encrypted local timeline
 with source, capture mode, date (capture/import date if event date is unknown)
@@ -309,6 +324,261 @@ evidence; Layers 1 and 2 are derived retrieval aids.
 - **Citations.** Tapping a claim opens its passage at the quoted range and,
   while audio is kept, plays from the segment's start. A bookmark note can help
   find a passage but is not evidence for a spoken claim.
+
+## Speak to organize
+
+**iOS, in source; validated in the Simulator only.** Whatever the user is
+thinking, they say it and it is organized for them. One explicit gesture starts
+listening. The words are transcribed on the device, and an on-device organizer
+files them as typed items in lists. This merges the former AI Note Taker (lists
+of tasks with notes, nested subtasks and due dates) into Phone Memory; **Speak**
+is the iPhone app's first tab. The organizer core (`RulesOrganizer`,
+`SpokenDateParser`, `OrganizerVerifier`, `OrganizerStore`) is in
+`apple/MemoryCore` with unit tests. The iOS app adds speech, Apple
+Intelligence, notifications and the access points.
+
+### Speak flow
+
+1. **One gesture.** Any one of:
+   - the microphone button on **Speak**;
+   - the **Capture thought** control (Control Center, Lock Screen or the Action
+     button);
+   - a widget button;
+   - Siri, Spotlight or the Shortcuts app;
+   - `phonememory://capture`.
+
+   Launching, unlocking, a notification or granting a permission never starts
+   listening.
+2. **Listening at once.** A haptic, the system microphone indicator and a Live
+   Activity (Lock Screen and Dynamic Island) with **Stop** and the latest words
+   heard.
+3. **Stop** with any of:
+   - the same control or button;
+   - **Stop** in the Live Activity;
+   - the optional silence auto-stop (Off, 2, 3 or 5 seconds; default 3).
+
+   A capture ends by itself after 5 minutes. A call or other interruption ends
+   it and keeps what was said; it never resumes by itself.
+4. **Organized automatically.** The transcript is saved first, then organized
+   into [items](#items-and-reminders). One utterance can give several items.
+5. **Just captured.** Each capture gets a card with:
+   - its counts ("1 task · 1 reminder");
+   - the organizer badge and the `Offline` egress badge;
+   - the reason that organizer was used;
+   - each item, with where it went or when it is due;
+   - **You said** (the transcript).
+
+   One tap re-files an item to another kind or list, opens it for editing, or
+   undoes the whole capture. **Mark all reviewed** clears the cards. The Live
+   Activity shows what was heard and where it went for 60 seconds.
+
+**Later stack** mode files everything said in that capture in the Later stack.
+It is available as the Speak segment, the **Add to my Later stack** shortcut
+and control, and `phonememory://capture?mode=later`.
+
+### Spoken capture
+
+- Audio stays in memory and goes straight to the on-device recognizer; it is
+  never saved. Only the transcript is kept, as a `QUICK_CAPTURE` source in the
+  encrypted vault (16 KiB limit). It appears in Notebook, search and Ask, and
+  **Forget** works on it as on any source.
+- Each item cites the words it came from as an `EvidenceSpan` into that
+  transcript. Forgetting the transcript removes the items nobody touched. Items
+  the user edited, completed or added subtasks to stay, without the citation,
+  marked as from a forgotten transcript.
+- While the user speaks, what was heard so far is sealed every 4 seconds, so a
+  thought survives the app being closed. The next launch files it, and its card
+  says it was recovered.
+- A capture record keeps the language, speech engine, trigger, organizer,
+  reason, egress badge and any dropped suggestions, never audio.
+
+### Speech and organizers
+
+- **Speech, on the device only.**
+  - Languages: English (India) or Hindi + English, set in capture settings.
+  - Engines: on iOS 26+, `SpeechAnalyzer` with `SpeechTranscriber` (or
+    `DictationTranscriber` where the locale needs it); on iOS 18–25,
+    `SFSpeechRecognizer` with `requiresOnDeviceRecognition`. Both sit behind
+    MemoryCore's `SpeechTranscriber` provider
+    (`LiveOnDeviceSpeechTranscriber`). Hinglish output goes through
+    `HinglishNormalizer`.
+  - When Apple's on-device model for the language is missing, Speak offers a
+    one-time **Download speech model**. Nothing downloads without that tap, and
+    capture never uses server recognition.
+- **Organizer setting:** Automatic (default), Apple Intelligence only, or Rules
+  only.
+  - **Apple Intelligence** (`FoundationModels`, iOS 26+). Guided generation
+    proposes the items. It is used only when the model is available and
+    supports the capture language (the exact locale, then the language). It runs
+    with greedy sampling, at most 900 tokens and a 20-second deadline, and is
+    prewarmed while the user speaks.
+  - **Rules** (`RulesOrganizer`): deterministic; English and Hinglish in Roman
+    and Devanagari. Within a clause, precedence is Later > Reminder > Task >
+    Note.
+  - **Automatic** uses Apple Intelligence when it can, otherwise the rules, and
+    the card says why, for example: "Apple Intelligence doesn't support Hindi +
+    English yet. The rules organizer filed this instead."
+  - **Apple Intelligence only** never substitutes. When it can't run, the
+    capture is saved with a **Saved, needs a look** card offering **Organize
+    with rules** or **Try Apple Intelligence again**.
+  - Every card names the organizer that filed it and shows `Offline`. There is
+    no cloud organizer and no silent switch.
+- **Model output is checked, not trusted** (`OrganizerVerifier`):
+  - **Words that were said.** An item must quote them (an exact match, then a
+    fuzzy clause match). Otherwise it is dropped and listed under **Not
+    filed**.
+  - **Command phrases.** "Add this to my stack", "remind me" and "baad mein
+    dekhna" are never items of their own. If the rules organizer heard such a
+    command over most of an item's words, the spoken command sets the item's
+    kind (Later or Reminder), and the reason quotes what was heard.
+  - **Dates and times** come only from `SpokenDateParser`, run on the cited
+    words. Notes never get dates.
+  - **Lists.** A list must already exist or be named in the transcript.
+
+### Items and reminders
+
+| Kind | Said, for example | Filed as |
+| --- | --- | --- |
+| **Task** | "I need to buy milk", "call the plumber tomorrow at 9", "add eggs to my groceries list" | An open task in the named list (otherwise the Inbox), optionally due on a date or at a date and time |
+| **Note / idea** | "Idea for the app: …" | A note; never dated |
+| **Later** | "add this to my stack", "look at this later", "baad mein dekhna", "बाद में देखना" | The Later stack |
+| **Reminder** | "remind me to call mom tomorrow at 6 pm", "kal shaam 5 baje yaad dilana" | A dated item with a local notification at that time; with no time, the item asks **Pick a time** |
+
+- **Dates** (`SpokenDateParser`, English and Hinglish in both scripts):
+  - **Days:** today/aaj, tonight, tomorrow/kal, the day after
+    tomorrow/parso, weekdays (a bare or "next" weekday is the coming one, never
+    today), next week, the weekend, and dates such as "5 March".
+  - **Times:** "at 5 pm", "5:30", "half past five", "saade 5 baje", "in 2
+    hours", noon and midnight. Day parts such as morning/subah and
+    evening/shaam set the hour.
+  - **Defaults:** a bare hour 1–7 means PM and 8–11 means AM. "Kal" means
+    tomorrow. A time with no day that has already passed means tomorrow.
+  - **Repeats:** a repeating phrase ("every Monday", "har roz", "रोज़") is not a
+    date. There are no repeating items yet, so the item stays undated rather
+    than getting one wrong date.
+- **Reminders** are local notifications only.
+  - **When:** they are scheduled as soon as the capture is organized, including
+    on a locked iPhone. There is one per open reminder with a future time, up
+    to the iOS limit of 64.
+  - **What shows:** the notification text is the reminder's title. iOS's Show
+    Previews setting decides whether it appears on the Lock Screen.
+  - **Permission:** iOS can ask only while the app is on screen. It asks right
+    after a reminder captured in the app, or the next time Phone Memory opens
+    after one captured from the Lock Screen, a control or Siri; until then the
+    Live Activity says "Open Phone Memory once to allow reminder alerts". When
+    notifications are off, the card says so.
+  - **Entitlements:** none for time-sensitive or push notifications.
+
+### Organized store
+
+- **Lists and tasks.** A fresh install has Inbox, Personal, Work and Groceries.
+  A list holds tasks with notes, nested subtasks and an optional due date or
+  date and time; all are editable in the item editor. Lists can be created,
+  renamed and deleted; a deleted list's tasks move to the Inbox or go with it.
+  The Inbox can't be deleted.
+- **Completion.** Completing a task completes its subtasks; reopening a
+  subtask reopens its parents.
+- **Storage.** One AES-GCM file, `organizer.enc`, under Complete Protection
+  (class A), with its own key in a `WhenUnlockedThisDeviceOnly` Keychain item.
+  Edits are saved 0.6 seconds after the last change and when the app leaves the
+  screen, not on every keystroke. Undo keeps the last 20 changes.
+- **Unreadable files.** A file that can't be decrypted or decoded is never
+  overwritten or reseeded. The app explains why and offers **Retry** or **Keep a
+  copy and start fresh**, which first moves it aside
+  (`organizer-unreadable-<time>.enc`). Default lists are created only when
+  there is no file at all.
+
+### Access points
+
+Every access point is an explicit gesture. None starts listening on launch,
+unlock or a notification.
+
+| Where | What |
+| --- | --- |
+| **Action button** | Settings › Action Button › **Controls** › **Capture thought** (or **Add to Later stack**); or › **Shortcut** › a Phone Memory shortcut. Press to start; press again to stop. |
+| **Control Center and Lock Screen controls** | **Capture thought** and **Add to Later stack** (`ControlWidget`); while listening they read **Stop & organize**. |
+| **Siri, Spotlight and Shortcuts** | The App Shortcuts **Capture a thought**, **Add to my Later stack** and **Show my Later stack**, with phrases such as "Capture a thought in Phone Memory", "Add this to my stack in Phone Memory" and "What's in my Later stack in Phone Memory". They need no Siri entitlement. |
+| **Home Screen widget** | Small: a capture button and the Later count. Medium: also **Add to Later** and the Later, open task and due-today counts. |
+| **Lock Screen widgets** | Circular, rectangular and inline. The circular and rectangular widgets open the app straight into listening; the inline widget opens the Later stack. Counts show once the app has read the organized items while unlocked. |
+| **Live Activity** | Lock Screen and Dynamic Island while capturing, with **Stop**. Afterwards it shows what was heard and where it went, for 60 seconds. |
+| **Links** | `phonememory://capture`, `phonememory://capture?mode=later`, `phonememory://later`, `phonememory://item/<id>`. |
+
+- The capture shortcuts and controls run an `AudioRecordingIntent`. On iOS 26,
+  they listen without opening the app (`.background`) and bring it forward only
+  when iOS requires it, for example for the first microphone prompt. On iOS
+  18–25, they ask the user to open the app.
+- One capture runs at a time. A press while the previous thought is still being
+  organized starts nothing and says "Still filing your last thought. Press
+  again in a moment."; the in-app button shows a spinner instead.
+- The widget extension reads only a content-free snapshot (counts and capture
+  state) from the App Group `group.dev.phonememory.ios`.
+- **Signing.** The app works with a free Personal Team. Its only entitlement is
+  the App Group, and there is exactly one extension (`PhoneMemoryWidgets`).
+
+### Locked capture
+
+The main path is the Action button or a Lock Screen control on a **locked**
+iPhone. The organized items, the vault journal and the keys that open them stay
+under Complete Protection and can't be read then. A locked capture is still
+confirmed at once, its reminders are set at once, and it isn't lost if the app
+is closed before unlock:
+
+1. **Listening starts** in the app's process without unlocking: the haptic, the
+   microphone indicator and the Live Activity.
+2. **Checkpoints.** What was heard so far is sealed to the vault's public key
+   every 4 seconds and staged under Complete Unless Open (class B).
+3. **Organizing.** At Stop, the selected organizer runs in memory. Spoken list
+   names are matched against the default lists for display, then against the
+   real lists when the capture is filed.
+4. **Reminders** are scheduled immediately as local notifications, so they fire
+   even if the iPhone isn't unlocked first.
+5. **Staging.** The organized result is sealed to the vault's public key and
+   staged (`sealed-while-locked/<id>.sealed`, class B). A content-free entry
+   joins the pending queue (Complete Until First User Authentication, class C).
+6. **Confirmation.** The Live Activity shows what was heard (up to 160
+   characters) and each item with where it will go, for example "Call mom ·
+   Reminder · tomorrow 6:00 PM". It reads "Filed. Moves into your lists when you
+   unlock." This content on the Lock Screen is at the owner's request; turning
+   off Live Activities for Phone Memory hides it.
+7. **Filing at unlock.** At the next unlocked launch or foregrounding, the
+   staged result is filed with the same item ids, so its reminders aren't
+   scheduled twice. A capture that was saved but not organized (the app closed
+   mid-organize) is organized then, with the time it was said, so "tomorrow"
+   keeps its meaning. Its reminders are scheduled at that point.
+
+Only the durable write into the organized store and vault waits for unlock. A
+kill loses at most the last 4 seconds of speech. A capture before the app's
+first unlocked launch after install fails with a clear message, because the
+vault's public key doesn't exist yet. After a reinstall, where iOS keeps the
+Keychain items but not the files, the public key is rebuilt from the kept
+private key so locked capture keeps working. Notification permission can't be
+requested while locked: until the app has been opened once and permission
+given, a locked capture's reminder is filed without an alert, and it is
+scheduled then.
+
+**Validation status.** Simulator-only, on an iPhone 17 Pro simulator with iOS
+26.5:
+
+- **Tests.** Unit tests in `apple/MemoryCore` cover the rules organizer, date
+  parsing, the verifier, the store and locked staging.
+- **Speech input.** The Simulator can't run Apple's on-device speech models,
+  so a DEBUG-only launch argument replays transcripts produced on the Mac host
+  by the same recognizer code.
+- **Apple Intelligence** was validated with the app's organizer code on the
+  macOS 27 host. In the iOS 26.5 Simulator the model reports available, but
+  every generation fails (`GenerationError` -1) because its guardrail assets
+  are missing; Automatic then files with the rules and says so.
+
+**Physical iPhone only:**
+
+- the Action button, the Lock Screen control on a locked iPhone and background
+  `AudioRecordingIntent`;
+- haptics and the Dynamic Island;
+- notification delivery while locked;
+- real Data Protection classes;
+- Apple Intelligence on iOS 27 for English (India);
+- `SpeechTranscriber` model downloads;
+- free-team signing of the App Group.
 
 ## Pluggable intelligence providers
 

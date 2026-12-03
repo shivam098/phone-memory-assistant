@@ -1,0 +1,664 @@
+import AVFoundation
+import Foundation
+import MemoryCore
+import Speech
+import UIKit
+
+enum CaptureStartResult: Equatable {
+    case started
+    case alreadyRunning
+    /// The microphone (or speech) permission prompt needs the app on screen.
+    case needsForeground(String)
+    case failed(String)
+}
+
+struct CaptureBanner: Equatable, Identifiable {
+    enum Tone: Equatable {
+        case info
+        case warning
+        case error
+    }
+
+    enum Action: Equatable {
+        /// One-time download of Apple's on-device speech model, only when the user taps it.
+        case downloadSpeechModel(CaptureLanguage)
+    }
+
+    let id = UUID()
+    var tone: Tone
+    var text: String
+    var action: Action?
+}
+
+/// One gesture → haptic → listening → stop (same control, Live Activity Stop, or silence) → on-device
+/// transcript → organized items on a "Just captured" card (spec: Speak to organize).
+///
+/// Audio stays in memory and goes straight to the on-device speech engine; only the transcript is
+/// saved (as a `QUICK_CAPTURE` source in the encrypted vault, checkpointed every few seconds while
+/// speaking so it survives the app being closed). Capture never starts by itself: every start comes
+/// from an explicit press in the app, a control, a widget, Siri/Shortcuts or the Action button.
+@MainActor
+final class QuickCaptureCoordinator: ObservableObject {
+    enum Phase: Equatable {
+        case idle
+        case starting
+        case listening
+        case finishing
+        case organizing
+    }
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var mode: QuickCaptureMode = .organize
+    @Published private(set) var liveTranscript = ""
+    @Published private(set) var level: Float = 0
+    @Published private(set) var startedAt: Date?
+    @Published private(set) var engineLabel: String?
+    @Published var banner: CaptureBanner?
+    /// The most recent capture that produced a card, so the Speak screen can scroll to it.
+    @Published private(set) var lastCaptureId: UUID?
+
+    var isRecording: Bool { phase == .starting || phase == .listening }
+    var isBusy: Bool { phase != .idle }
+
+    /// Called whenever capture state changes (shared widget snapshot, control reload).
+    var onStateChange: (@MainActor () -> Void)?
+
+    let filer: CaptureFiler
+    private let settings: CaptureSettings
+    private let liveActivity: CaptureLiveActivityController
+    private let isRecorderBusy: @MainActor () -> Bool
+
+    private var audioSource: (any CaptureAudioSource)?
+    private var relay: CaptureAudioRelay?
+    private var engineTask: Task<(any LiveOnDeviceSpeechTranscriber)?, Never>?
+    private var engineFailure: String?
+    private var engineFailureAction: CaptureBanner.Action?
+    private var tickTask: Task<Void, Never>?
+    private var trigger = CaptureTriggerLabel.app
+    private var language: CaptureLanguage = .englishIndia
+    private var stopRequestedWhileStarting = false
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var observers: [NSObjectProtocol] = []
+
+    // The capture's transcript id, fixed at start so checkpoints and the final save are one source.
+    private var captureSourceId = UUID()
+    private var lastCheckpointAt = Date.distantPast
+    private var lastCheckpointText = ""
+    private var engineProducerId: String?
+    private static let checkpointInterval: TimeInterval = 4
+
+    // Silence auto-stop.
+    private var noiseFloor: Float = 0.002
+    private var heardSpeech = false
+    private var lastActivityAt = Date()
+
+    init(
+        filer: CaptureFiler,
+        settings: CaptureSettings,
+        liveActivity: CaptureLiveActivityController,
+        isRecorderBusy: @escaping @MainActor () -> Bool
+    ) {
+        self.filer = filer
+        self.settings = settings
+        self.liveActivity = liveActivity
+        self.isRecorderBusy = isRecorderBusy
+        observeAudioSession()
+    }
+
+    // MARK: - Start
+
+    /// Starts listening. `canPrompt` is true only when the app is on screen, so permission prompts can show.
+    func start(mode: QuickCaptureMode, trigger: String, canPrompt: Bool) async -> CaptureStartResult {
+        guard phase == .idle else { return .alreadyRunning }
+        guard filer.workspace != nil else {
+            return fail("Phone Memory's vault couldn't be opened, so a capture can't be saved.")
+        }
+        if isRecorderBusy() {
+            return fail("The recorder is running. Stop it in More › Recorder first.")
+        }
+        phase = .starting
+        stopRequestedWhileStarting = false
+        self.mode = mode
+        self.trigger = trigger
+        language = settings.language
+        liveTranscript = ""
+        engineLabel = nil
+        engineProducerId = nil
+        engineFailure = nil
+        engineFailureAction = nil
+        banner = nil
+        level = 0
+
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted:
+            break
+        case .undetermined:
+            guard canPrompt else {
+                phase = .idle
+                return .needsForeground("Phone Memory needs to ask for the microphone first.")
+            }
+            guard await AVAudioApplication.requestRecordPermission() else {
+                return fail(LiveSpeechError.microphoneDenied.localizedDescription)
+            }
+        default:
+            return fail(LiveSpeechError.microphoneDenied.localizedDescription)
+        }
+        if canPrompt, SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+            _ = await Self.requestSpeechAuthorization()
+        }
+        if stopRequestedWhileStarting {
+            phase = .idle
+            return .failed("Stopped before listening started.")
+        }
+
+        // The haptic comes first so the press feels instant.
+        if settings.haptics {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
+
+        let usesMicrophone = Self.debugAudioURL() == nil
+        do {
+            try activateSession()
+        } catch where usesMicrophone {
+            return fail("Couldn't start the microphone: \(error.localizedDescription)")
+        } catch {
+            // DEBUG file input doesn't need the session.
+        }
+
+        let relay = CaptureAudioRelay()
+        let source = makeAudioSource()
+        do {
+            try source.start(
+                onBuffer: { buffer in relay.receive(buffer) },
+                onEnd: { [weak self] in
+                    Task { @MainActor in await self?.stop() }
+                }
+            )
+        } catch {
+            deactivateSession()
+            return fail("Couldn't start listening: \(error.localizedDescription)")
+        }
+
+        let now = Date()
+        self.relay = relay
+        audioSource = source
+        startedAt = now
+        heardSpeech = false
+        lastActivityAt = now
+        noiseFloor = 0.002
+        captureSourceId = UUID()
+        lastCheckpointAt = now
+        lastCheckpointText = ""
+        filer.beginCapture(sourceId: captureSourceId)
+        phase = .listening
+
+        liveActivity.start(mode: mode == .laterStack ? mode.label : "Phone Memory", startedAt: now)
+        onStateChange?()
+        filer.runner.prewarm(preference: settings.organizer, language: language, listNames: filer.store.lists.map(\.title))
+        startTicker()
+        startEngine(relay: relay)
+        return .started
+    }
+
+    /// The big button in the app: starts, or stops when listening.
+    func toggleFromApp(mode: QuickCaptureMode) {
+        Task {
+            switch phase {
+            case .starting, .listening:
+                await stop()
+            case .idle:
+                let result = await start(mode: mode, trigger: CaptureTriggerLabel.app, canPrompt: true)
+                if case .needsForeground(let why) = result {
+                    banner = CaptureBanner(tone: .warning, text: why)
+                }
+            case .finishing, .organizing:
+                break
+            }
+        }
+    }
+
+    /// Replaces the "Open Phone Memory once to allow reminder alerts" banner once iOS has asked.
+    func reminderAlertsDecided(allowed: Bool) {
+        guard banner?.text == ReminderScheduleOutcome.needsPermission.note else { return }
+        banner = allowed ? nil : ReminderScheduleOutcome.notAllowed.note.map { CaptureBanner(tone: .warning, text: $0) }
+    }
+
+    private func startEngine(relay: CaptureAudioRelay) {
+        let language = language
+        let onPartial: @Sendable (String) -> Void = { [weak self] text in
+            guard let self else { return }
+            Task { @MainActor in self.receivePartial(text) }
+        }
+        engineTask = Task { [weak self] in
+            do {
+                let engine = try await Self.makeEngine(language: language, onPartial: onPartial)
+                relay.attach(engine)
+                self?.engineLabel = engine.engineLabel
+                self?.engineProducerId = engine.producerId
+                return engine
+            } catch {
+                self?.engineDidFail(error)
+                return nil
+            }
+        }
+    }
+
+    private func engineDidFail(_ error: Error) {
+        engineFailure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        if case LiveSpeechError.modelNotDownloaded(let language) = error {
+            engineFailureAction = .downloadSpeechModel(language)
+        }
+        guard isRecording else { return }
+        // A separate task: stop() waits for the engine task, which is the caller.
+        Task { await self.stop() }
+    }
+
+    private func receivePartial(_ text: String) {
+        guard phase == .listening || phase == .finishing, text != liveTranscript else { return }
+        if text.count > liveTranscript.count {
+            heardSpeech = true
+            lastActivityAt = Date()
+        }
+        liveTranscript = text
+    }
+
+    // MARK: - Stop
+
+    /// Stops listening, transcribes, saves and organizes. Safe to call more than once.
+    func stop() async {
+        switch phase {
+        case .starting:
+            stopRequestedWhileStarting = true
+            return
+        case .listening:
+            break
+        case .idle, .finishing, .organizing:
+            return
+        }
+        phase = .finishing
+        let endedAt = Date()
+        tickTask?.cancel()
+        tickTask = nil
+        audioSource?.stop()
+        audioSource = nil
+        deactivateSession()
+        level = 0
+        if settings.haptics {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        beginBackgroundTask()
+        liveActivity.update(.organizing, endedAt: endedAt)
+        onStateChange?()
+
+        var engine: (any LiveOnDeviceSpeechTranscriber)?
+        if let engineTask {
+            engine = await Self.value(of: engineTask, within: 15)
+            if engine == nil {
+                // If the engine shows up after all, release it.
+                Task { await engineTask.value?.cancel() }
+            }
+        }
+        var transcript = ""
+        var failure = engineFailure
+        if let engine {
+            engineLabel = engine.engineLabel
+            do {
+                transcript = try await engine.finish()
+            } catch {
+                failure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        } else if failure == nil {
+            failure = "The on-device speech engine didn't start in time."
+        }
+        let durationMs = max(relay?.durationMs ?? 0, 0)
+        relay?.close()
+        relay = nil
+        engineTask = nil
+
+        if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            transcript = liveTranscript
+        }
+        transcript = Self.clamp(transcript.trimmingCharacters(in: .whitespacesAndNewlines))
+        let startedAt = self.startedAt ?? endedAt
+
+        guard !transcript.isEmpty else {
+            if let failure {
+                banner = CaptureBanner(tone: .error, text: failure, action: engineFailureAction)
+                liveActivity.finish(CaptureActivityOutcome(phase: .failed, note: failure), endedAt: endedAt)
+            } else {
+                banner = CaptureBanner(tone: .info, text: "Didn't catch anything, so nothing was saved.")
+                liveActivity.finish(CaptureActivityOutcome(phase: .nothingHeard), endedAt: endedAt)
+            }
+            DebugHooks.captureFinished(transcript: "", record: nil, locked: nil, store: filer.store, note: failure ?? "nothing heard")
+            finishIdle()
+            return
+        }
+
+        phase = .organizing
+        liveActivity.update(.organizing, endedAt: endedAt, heard: transcript)
+        let spokenMs = max(durationMs, Int64(endedAt.timeIntervalSince(startedAt) * 1000))
+        let source = Source.quickCapture(
+            id: captureSourceId,
+            createdAt: startedAt,
+            text: transcript,
+            producer: engine?.producerId ?? "apple-speech-ondevice",
+            durationMs: spokenMs
+        )
+        let record = makeRecord(startedAt: startedAt, durationMs: spokenMs)
+        let result = await filer.save(source: source, record: record, language: language)
+        var stored: CaptureRecord?
+        var locked: LockedCaptureResult?
+        let outcome: CaptureActivityOutcome
+        switch result {
+        case .filed(let r, let items, let reminders):
+            stored = r
+            lastCaptureId = r.id
+            if settings.haptics {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+            let store = filer.store
+            let shown = CaptureActivityOutcome.lines(for: items) { item in
+                item.kind == .task ? store.list(item.listId)?.title ?? "Inbox" : nil
+            }
+            outcome = CaptureActivityOutcome(
+                phase: .filed,
+                summary: CaptureRecord.summary(of: items),
+                heard: transcript,
+                lines: shown.lines,
+                moreCount: shown.more,
+                organizer: r.organizer?.shortLabel,
+                note: reminders.note
+            )
+            if let note = reminders.note {
+                banner = CaptureBanner(tone: .warning, text: note)
+            }
+        case .needsAttention(let r):
+            stored = r
+            lastCaptureId = r.id
+            outcome = CaptureActivityOutcome(
+                phase: .failed,
+                summary: "Saved · needs a look",
+                heard: transcript,
+                organizer: r.organizer?.shortLabel,
+                note: r.problem
+            )
+        case .filedWhileLocked(let result, let reminders):
+            locked = result
+            if settings.haptics {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+            let shown = CaptureActivityOutcome.lines(for: result.items) { result.listTitle(for: $0) }
+            let summary = CaptureRecord.summary(of: result.items)
+            outcome = CaptureActivityOutcome(
+                phase: result.items.isEmpty ? .failed : .filedWhileLocked,
+                summary: summary,
+                heard: transcript,
+                lines: shown.lines,
+                moreCount: shown.more,
+                organizer: result.record.organizer?.shortLabel,
+                note: reminders.note ?? (result.items.isEmpty ? result.record.problem : "Moves into your lists when you unlock.")
+            )
+            banner = CaptureBanner(
+                tone: reminders.note == nil ? .info : .warning,
+                text: "Filed while locked: \(summary). It moves into your lists when you unlock." + (reminders.note.map { " \($0)" } ?? "")
+            )
+        case .savedForLater(let note):
+            outcome = CaptureActivityOutcome(phase: .savedWhileLocked, heard: transcript, note: note)
+            banner = CaptureBanner(tone: .info, text: "Saved. It will be organized when you unlock your iPhone." + (note.map { " \($0)" } ?? ""))
+        case .failed(let why):
+            outcome = CaptureActivityOutcome(phase: .failed, heard: transcript, note: why)
+            banner = CaptureBanner(tone: .error, text: why)
+        }
+        liveActivity.finish(outcome, endedAt: endedAt)
+        if let failure, banner == nil {
+            banner = CaptureBanner(tone: .warning, text: "Transcription stopped early (\(failure)). What was heard was saved.")
+        }
+        DebugHooks.captureFinished(transcript: transcript, record: stored, locked: locked, store: filer.store, note: failure)
+        #if DEBUG
+        await DebugHooks.dumpCaptureState(filer: filer, liveActivity: liveActivity)
+        #endif
+        finishIdle()
+    }
+
+    private func finishIdle() {
+        phase = .idle
+        startedAt = nil
+        level = 0
+        filer.endCapture(sourceId: captureSourceId)
+        onStateChange?()
+        endBackgroundTask()
+    }
+
+    private func makeRecord(startedAt: Date, durationMs: Int64) -> CaptureRecord {
+        CaptureRecord(
+            sourceId: captureSourceId,
+            createdAt: startedAt,
+            durationMs: durationMs,
+            localeIdentifier: language.rawValue,
+            speechEngine: "\(engineLabel ?? "On-device speech") · \(language.label)",
+            mode: mode,
+            trigger: trigger,
+            organizer: nil,
+            organizerReason: ""
+        )
+    }
+
+    /// Seals what has been heard so far (spec: Locked capture), at most every few seconds and only when it changed.
+    private func checkpointIfDue(now: Date) {
+        guard let startedAt, !liveTranscript.isEmpty, liveTranscript != lastCheckpointText,
+              now.timeIntervalSince(lastCheckpointAt) >= Self.checkpointInterval else { return }
+        lastCheckpointAt = now
+        lastCheckpointText = liveTranscript
+        let elapsedMs = Int64(now.timeIntervalSince(startedAt) * 1000)
+        let source = Source.quickCapture(
+            id: captureSourceId,
+            createdAt: startedAt,
+            text: Self.clamp(liveTranscript),
+            producer: engineProducerId ?? "apple-speech-ondevice",
+            durationMs: elapsedMs
+        )
+        filer.checkpoint(source: source, record: makeRecord(startedAt: startedAt, durationMs: elapsedMs))
+    }
+
+    private func fail(_ message: String) -> CaptureStartResult {
+        phase = .idle
+        banner = CaptureBanner(tone: .error, text: message)
+        return .failed(message)
+    }
+
+    // MARK: - Silence auto-stop and level
+
+    private func startTicker() {
+        tickTask?.cancel()
+        tickTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self else { return }
+                self.tick()
+            }
+        }
+    }
+
+    private func tick() {
+        guard phase == .listening, let relay, let startedAt else { return }
+        let reading = relay.meter.read()
+        level = level * 0.4 + reading.level * 0.6
+        let now = Date()
+        let rms = reading.rms
+        if rms > 0 {
+            // Tracks the room's noise floor: falls at once, rises slowly.
+            noiseFloor = rms < noiseFloor ? max(rms, 0.000_1) : min(noiseFloor * 1.03, rms)
+        }
+        if rms > max(CaptureLevelMeter.speechThreshold, noiseFloor * 2.5) {
+            heardSpeech = true
+            lastActivityAt = now
+        }
+        liveActivity.updateHeard(liveTranscript)
+        checkpointIfDue(now: now)
+        let elapsed = now.timeIntervalSince(startedAt)
+        if elapsed >= SharedCaptureState.maxCaptureSeconds {
+            banner = CaptureBanner(tone: .info, text: "Stopped after 5 minutes. Everything you said was kept.")
+            Task { await stop() }
+            return
+        }
+        guard let silence = settings.silenceAutoStop.seconds else { return }
+        if heardSpeech {
+            if now.timeIntervalSince(lastActivityAt) >= silence {
+                Task { await stop() }
+            }
+        } else if elapsed >= max(8, silence + 5) {
+            Task { await stop() }
+        }
+    }
+
+    // MARK: - Audio session
+
+    private func activateSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        try session.setActive(true)
+    }
+
+    private func deactivateSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    }
+
+    private func observeAudioSession() {
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            guard raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .began else { return }
+            MainActor.assumeIsolated {
+                self?.stopForSystemEvent("A call or another app took the microphone.")
+            }
+        })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            guard raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:)) == .oldDeviceUnavailable else { return }
+            MainActor.assumeIsolated {
+                self?.stopForSystemEvent("The microphone was disconnected.")
+            }
+        })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.stopForSystemEvent("iOS restarted its audio services.")
+            }
+        })
+    }
+
+    /// Interruptions end the capture and keep what was said; it never resumes by itself.
+    private func stopForSystemEvent(_ reason: String) {
+        guard phase == .listening, Self.debugAudioURL() == nil else { return }
+        banner = CaptureBanner(tone: .warning, text: "\(reason) Capture stopped; what you said so far was kept.")
+        Task { await stop() }
+    }
+
+    private func beginBackgroundTask() {
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "pm.quick-capture.organize") { [weak self] in
+            MainActor.assumeIsolated {
+                self?.endBackgroundTask()
+            }
+        }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+
+    // MARK: - Helpers
+
+    private static func makeEngine(
+        language: CaptureLanguage,
+        onPartial: @escaping @Sendable (String) -> Void
+    ) async throws -> any LiveOnDeviceSpeechTranscriber {
+        #if DEBUG
+        if let replay = try DebugHooks.replayTranscriber(onPartial: onPartial) {
+            return replay
+        }
+        #endif
+        return try await LiveSpeechEngineFactory.make(language: language, onPartial: onPartial)
+    }
+
+    private func makeAudioSource() -> any CaptureAudioSource {
+        #if DEBUG
+        if let url = DebugHooks.nextAudioFileURL(peek: false) {
+            return DebugFileAudioSource(url: url)
+        }
+        #endif
+        return MicrophoneAudioSource()
+    }
+
+    private static func debugAudioURL() -> URL? {
+        #if DEBUG
+        return DebugHooks.nextAudioFileURL(peek: true)
+        #else
+        return nil
+        #endif
+    }
+
+    nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status)
+            }
+        }
+    }
+
+    private static func value(
+        of task: Task<(any LiveOnDeviceSpeechTranscriber)?, Never>,
+        within seconds: Double
+    ) async -> (any LiveOnDeviceSpeechTranscriber)? {
+        let box = EngineBox()
+        await awaitAtMost(seconds: seconds) {
+            box.set(await task.value)
+        }
+        return box.get()
+    }
+
+    /// Keeps a transcript within the vault's 16 KiB text limit.
+    static func clamp(_ text: String) -> String {
+        guard text.utf8.count > kMaxTextBytes else { return text }
+        var result = ""
+        var bytes = 0
+        for character in text {
+            let size = String(character).utf8.count
+            if bytes + size > kMaxTextBytes { break }
+            result.append(character)
+            bytes += size
+        }
+        return result
+    }
+}
+
+private final class EngineBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var engine: (any LiveOnDeviceSpeechTranscriber)?
+
+    func set(_ value: (any LiveOnDeviceSpeechTranscriber)?) {
+        lock.lock()
+        engine = value
+        lock.unlock()
+    }
+
+    func get() -> (any LiveOnDeviceSpeechTranscriber)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return engine
+    }
+}
