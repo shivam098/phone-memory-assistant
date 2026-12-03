@@ -158,6 +158,29 @@ final class RulesOrganizerTests: XCTestCase {
         XCTAssertEqual(evidence(item, in: text), "Check out the new Pixel camera review. Add it to my stack")
     }
 
+    func testCaptureCutOffMidSentenceKeepsWhatCameBefore() throws {
+        // Stop, the silence auto-stop or a microphone change can end a capture mid-sentence.
+        let text = "Remind me to call mom tomorrow at 6 PM. Also, I need to"
+        let items = organize(text)
+        XCTAssertEqual(items.count, 1)
+        let r = try XCTUnwrap(items.first)
+        XCTAssertEqual(r.kind, .reminder)
+        XCTAssertEqual(r.title, "Call mom")
+        XCTAssertEqual(r.remindAt, d(3, 13, 18))
+        XCTAssertEqual(evidence(r, in: text), "Remind me to call mom tomorrow at 6 PM")
+
+        let later = organize("Add this to my stack: read the paper on transformers. Mujhe")
+        XCTAssertEqual(later.map(\.kind), [.later])
+
+        // "Do it" refers back to the reminder; it is already something to do, so it keeps its alert.
+        let kept = try XCTUnwrap(organize("Remind me to call mom at 6 pm. I need to do it.").first)
+        XCTAssertEqual(kept.kind, .reminder)
+        XCTAssertEqual(kept.remindAt, d(3, 12, 18))
+
+        // A whole command still refers back.
+        XCTAssertEqual(organize("A podcast about Indian startups. Add a task.").map(\.kind), [.task])
+    }
+
     func testNotesAndIdeas() throws {
         let idea = try XCTUnwrap(organize("Idea: a podcast about Indian startups").first)
         XCTAssertEqual(idea.kind, .note)

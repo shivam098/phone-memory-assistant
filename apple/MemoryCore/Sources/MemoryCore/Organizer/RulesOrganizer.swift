@@ -287,6 +287,8 @@ public struct RulesOrganizer: Sendable {
         var notes: [String] = []
         /// Token indices of marker words to drop from the title, per kind.
         var markerTokens: Set<Int>
+        /// A lead-in with nothing after it ("Also, I need to"): the capture ended mid-sentence.
+        var cutOff = false
 
         func candidate(_ ctx: Context, organizer: RulesOrganizer) -> OrganizerCandidate? {
             let title = fixedTitle ?? organizer.title(kind: kind, content: content, date: date, markers: markerTokens, ctx)
@@ -397,18 +399,33 @@ public struct RulesOrganizer: Sendable {
             explicitNote: explicitNote,
             pronounOnly: pronounOnly,
             startsWithPronoun: OV.continuationPronouns.contains(t[content.lowerBound].key),
-            markerTokens: markers
+            markerTokens: markers,
+            cutOff: kind == .task && date == nil && isCutOff(content, ctx)
         )]
+    }
+
+    /// True when the clause is only a task lead-in that needs words after it ("I need to", "mujhe"), not a
+    /// whole command such as "add a task".
+    private func isCutOff(_ content: Range<Int>, _ ctx: Context) -> Bool {
+        let t = ctx.tokens
+        var j = content.lowerBound
+        while j < content.upperBound, OV.softLeads.contains(t[j].key) { j += 1 }
+        guard j < content.upperBound,
+              OV.taskLeadIns.longestMatch(in: t, at: j, limit: content.upperBound) == content.upperBound else { return false }
+        return OV.taskCommands.longestMatch(in: t, at: j, limit: content.upperBound) != content.upperBound
     }
 
     private func merge(_ d: Draft, into drafts: inout [Draft], _ ctx: Context) {
         if d.pronounOnly {
-            guard var prev = drafts.last, !prev.listItem || d.kind == .task else { return }
+            guard !d.cutOff, var prev = drafts.last, !prev.listItem || d.kind == .task else { return }
             if d.kind != .note {
-                prev.kind = d.kind
                 prev.date = d.date ?? prev.date
-                prev.reason = d.reason
-                if d.kind != .task { prev.listName = nil }
+                // "I need to do it" after a reminder keeps the reminder and its alert.
+                if !(d.kind == .task && prev.kind == .reminder) {
+                    prev.kind = d.kind
+                    prev.reason = d.reason
+                    if d.kind != .task { prev.listName = nil }
+                }
             }
             prev.evidence = prev.evidence.lowerBound..<d.evidence.upperBound
             drafts[drafts.count - 1] = prev
@@ -755,6 +772,10 @@ enum OV {
         "(add|create|make) (a|an)? (task|to do|todo|to-do) (to|for|that)?", "(a|an)? (task|todo|to do) (to|for)?",
         "don't forget (to)?", "do not forget (to)?", "remember to", "make sure (to|that|i)?",
         "mujhe", "muje", "hume", "humein", "hamein", "मुझे", "हमें"
+    ])
+    /// Task lead-ins that are whole commands, so they can stand alone and refer back: "… Add a task."
+    static let taskCommands = SpokenPhraseSet([
+        "(add|create|make) (a|an)? (task|to do|todo|to-do)", "(a|an)? (task|todo|to do)"
     ])
     static let taskMarkers = SpokenPhraseSet([
         "need to", "have to", "has to", "got to", "gotta", "must", "should", "to do", "todo", "deadline",
