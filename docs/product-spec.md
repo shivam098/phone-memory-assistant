@@ -401,13 +401,23 @@ and control, and `phonememory://capture?mode=later`.
 - That checkpoint already shows in Notebook. If the transcript is forgotten
   there while it is still being spoken or organized, nothing is filed from it
   and no reminder is set; the result says "You forgot this capture in Notebook,
-  so nothing was filed." A transcript corrected while it is being organized is
-  organized again from the corrected words, up to 3 times; after that its items
-  are filed and their citations follow the correction.
+  so nothing was filed." A correction made to it there survives Stop: the
+  finished words are fitted around the corrected ones, or, if they can't be
+  lined up, follow them as a separate segment, so nothing heard or typed is
+  lost. The capture is organized from the vault's copy, never from older
+  words. A transcript corrected while it is being organized is organized again
+  from the corrected words, up to 3 times; after that its items are filed and
+  their citations follow the correction.
 - **Filed means on disk.** A capture counts as filed only once the organized
   store has been written. If that write fails, nothing is filed and no reminder
   is set; the result says why, the transcript stays in Notebook, and its
   recovery entry stays queued so the next launch organizes it again.
+  - The content-free recovery entry is written before the transcript is saved.
+    If the organizer's folder can't be written, it is kept in the vault's
+    folder instead. If neither can be written and filing fails, the result
+    says the capture is saved in Notebook but won't be organized automatically.
+  - Reminders, widgets and other observers hear only about filings that are on
+    disk; a failed write changes no reminder.
 - A capture record keeps the language, speech engine, trigger, organizer,
   reason, egress badge and any dropped suggestions, never audio.
 
@@ -596,10 +606,14 @@ is closed before unlock:
    every 4 seconds and staged under Complete Unless Open (class B). Each
    checkpoint is numbered. At the merge, a staged copy replaces the vault's copy
    only if it is newer: a later checkpoint, or the finished transcript in place
-   of a checkpoint. A finished or corrected transcript is never replaced. A
-   staged file is deleted only after the journal that holds it is written, and
-   a forgotten transcript leaves a content-free tombstone, so a leftover copy
-   can't bring it back.
+   of a checkpoint. A finished transcript is never replaced, and a newer copy
+   of a checkpoint the user corrected keeps the correction (see Spoken
+   capture). A copy staged by an earlier version, which isn't numbered, never
+   replaces the vault's different copy, because which is newer can't be known:
+   if its words aren't already at the start of the vault's copy, it is kept
+   as a separate transcript in Notebook. A staged file is deleted only after
+   the journal that holds it is written, and a forgotten transcript leaves a
+   content-free tombstone, so a leftover copy can't bring it back.
 3. **Organizing.** At Stop, the selected organizer runs in memory. Spoken list
    names are matched against the default lists for display, then against the
    real lists when the capture is filed.
@@ -617,7 +631,11 @@ is closed before unlock:
    staged result is filed with the same item ids, so its reminders aren't
    scheduled twice. A capture that was saved but not organized (the app closed
    mid-organize) is organized then, with the time it was said, so "tomorrow"
-   keeps its meaning. Its reminders are scheduled at that point.
+   keeps its meaning. Its reminders are scheduled at that point. So is a
+   staged result whose words no longer match the vault's copy (a correction
+   was kept at the merge): it is organized again from the vault's copy, and
+   the reminders set while locked are replaced. While later words are still
+   waiting to be merged, the capture waits too.
 
 Only the durable write into the organized store and vault waits for unlock. A
 kill loses at most the last 4 seconds of speech. A capture before the app's

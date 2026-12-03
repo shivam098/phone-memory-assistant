@@ -130,28 +130,39 @@ final class CaptureFiler {
     // MARK: - Filing
 
     /// Saves the transcript, then organizes it: filed now when the organizer is open, or sealed for
-    /// unlock when the iPhone is locked.
+    /// unlock when the iPhone is locked. The organizer reads the copy that was saved, which keeps any
+    /// correction made to its checkpoint in Notebook while it was spoken.
     func save(source: Source, record: CaptureRecord, language: CaptureLanguage) async -> CaptureFilingResult {
         guard let workspace else { return .failed("Phone Memory's vault couldn't be opened, so nothing was saved.") }
         // Its checkpoint can show in Notebook while it is spoken, and be forgotten there.
         guard !wasForgotten(source.id) else { return dropForgotten(source.id) }
-        do {
-            if try workspace.saveQuickCapture(source) == .forgotten { return dropForgotten(source.id) }
-        } catch {
-            return .failed("Couldn't save what you said: \(error.localizedDescription)")
-        }
-        // Until it's filed durably, this content-free note brings it back if the app is closed.
+        // Noted before the transcript is saved, so a saved thought is organized later (at the next launch
+        // or unlock) whenever filing below doesn't finish. Content-free.
         let entry = Self.pendingEntry(for: record, interrupted: false)
+        let earlierEntry = pending.all().first { $0.sourceId == source.id }
+        let intentKept: Bool
         do {
             try pending.append(entry)
+            intentKept = true
         } catch {
-            // Filing below doesn't depend on it; only recovery after a crash would.
+            intentKept = earlierEntry != nil
+        }
+        let saved: Source
+        do {
+            switch try workspace.saveQuickCapture(source) {
+            case .forgotten: return dropForgotten(source.id)
+            case .saved: saved = workspace.sources.first { $0.id == source.id } ?? source
+            case .stagedWhileLocked: saved = source
+            }
+        } catch {
+            if let earlierEntry { try? pending.append(earlierEntry) } else { try? pending.remove(sourceId: source.id) }
+            return .failed("Couldn't save what you said: \(error.localizedDescription)")
         }
         if ProtectedData.isAvailable {
             store.loadIfNeeded()
         }
         guard let (outcome, organized) = await organizeLatest(
-            source,
+            saved,
             mode: record.mode,
             preference: settings.organizer,
             language: language,
@@ -164,19 +175,19 @@ final class CaptureFiler {
             var r = record
             r.organizerReason = reason
             if store.isLoaded {
-                return await fileNow(r, output: output, source: organized)
+                return await fileNow(r, output: output, source: organized, intentKept: intentKept)
             }
             let result = OrganizerStore.prepareLockedCapture(r, output: output, source: organized, now: Date())
-            return await sealUntilUnlock(result, entry: entry)
+            return await sealUntilUnlock(result, entry: entry, intentKept: intentKept)
         case .needsAttention(let problem):
             var r = record
             r.organizerReason = "You chose Apple Intelligence only."
             guard store.isLoaded else {
                 // Apple Intelligence may be able to run after unlock; it is organized then.
-                return .savedForLater(note: problem)
+                return intentKept ? .savedForLater(note: problem) : .failed("\(problem) \(Self.notQueuedMessage)")
             }
             guard let stored = store.commitDurably({ store.recordCaptureProblem(r, problem: problem) }) else {
-                return .failed(notFiledMessage())
+                return .failed(notFiledMessage(intentKept: intentKept))
             }
             try? pending.remove(sourceId: source.id)
             return .needsAttention(stored)
@@ -217,19 +228,31 @@ final class CaptureFiler {
         }
     }
 
-    /// Why a capture couldn't be filed although its transcript is saved; it is organized again later.
-    private func notFiledMessage() -> String {
+    /// Said when a saved capture couldn't be filed and its pending note couldn't be written either.
+    private static let notQueuedMessage = "What you said is saved in Notebook, but Phone Memory couldn't note it for organizing later, so it won't be organized automatically."
+
+    /// Why a capture couldn't be filed although its transcript is saved; it is organized again later
+    /// only if its pending note was kept (`intentKept`).
+    private func notFiledMessage(intentKept: Bool) -> String {
         let why = store.lastSaveError ?? "Your organized items couldn't be opened."
+        guard intentKept else { return "\(why) \(Self.notQueuedMessage)" }
         return "\(why) What you said is saved in Notebook and will be organized again the next time Phone Memory opens."
     }
 
-    /// Files a capture and, only once that is on disk, drops its recovery entry and schedules its
-    /// reminders. A failed write files nothing, so the capture is organized again later.
-    private func fileNow(_ record: CaptureRecord, output: OrganizerOutput, source: Source) async -> CaptureFilingResult {
+    /// Files a capture and, only once that is on disk, drops its recovery entry (and any result sealed
+    /// while locked) and schedules its reminders. A failed write files nothing, so the capture is
+    /// organized again later if its pending note was kept.
+    private func fileNow(
+        _ record: CaptureRecord,
+        output: OrganizerOutput,
+        source: Source,
+        intentKept: Bool = true
+    ) async -> CaptureFilingResult {
         guard let stored = store.commitDurably({ store.applyCapture(record, output: output, source: source) }) else {
-            return .failed(notFiledMessage())
+            return .failed(notFiledMessage(intentKept: intentKept))
         }
         try? pending.remove(sourceId: source.id)
+        lockedStage.remove(sourceId: source.id)
         if let latest = workspace?.sources.first(where: { $0.id == source.id }), latest.revision != source.revision {
             store.handleSourceCorrected(old: source, new: latest)
         }
@@ -243,12 +266,13 @@ final class CaptureFiler {
         return stored.status == .organized ? .filed(stored, items: items, reminders: reminderOutcome) : .needsAttention(stored)
     }
 
-    private func sealUntilUnlock(_ result: LockedCaptureResult, entry: PendingQuickCapture) async -> CaptureFilingResult {
+    private func sealUntilUnlock(_ result: LockedCaptureResult, entry: PendingQuickCapture, intentKept: Bool) async -> CaptureFilingResult {
         guard let workspace else { return .savedForLater(note: nil) }
         do {
             let sealed = try workspace.vault.sealForUnlock(JSONEncoder().encode(result))
             try lockedStage.write(sealed: sealed, sourceId: result.record.sourceId)
         } catch {
+            guard intentKept else { return .failed(Self.notQueuedMessage) }
             // The transcript is sealed and queued, so it is organized again after unlock.
             return .savedForLater(note: "What was organized couldn't be kept (\(error.localizedDescription)); it will be organized again when you unlock.")
         }
@@ -273,8 +297,8 @@ final class CaptureFiler {
         var seen = Set<UUID>()
         let ids = (entries.map(\.sourceId) + staged).filter { seen.insert($0).inserted && $0 != inFlightSourceId }
         guard !ids.isEmpty else { return }
-        if ids.contains(where: { id in !workspace.sources.contains { $0.id == id } }) {
-            // Merges transcripts sealed while locked.
+        if ids.contains(where: { id in !workspace.sources.contains { $0.id == id } || workspace.vault.hasStagedCopy(of: id) }) {
+            // Merges transcripts sealed while locked, so each is filed from its latest copy.
             workspace.refreshAll()
         }
         for sourceId in ids {
@@ -284,48 +308,76 @@ final class CaptureFiler {
                 _ = dropForgotten(sourceId)
                 continue
             }
+            var sealedRecord: CaptureRecord?
             if staged.contains(sourceId) {
                 switch fileSealedResult(sourceId: sourceId, workspace: workspace) {
                 case .filed: continue
                 case .locked: return
                 case .unreadable: break
+                case .stale(let record): sealedRecord = record
                 }
             }
-            guard let entry = entries.first(where: { $0.sourceId == sourceId }) else { continue }
+            let entry = entries.first(where: { $0.sourceId == sourceId })
+            guard let createdAt = entry?.createdAt ?? sealedRecord?.createdAt else { continue }
             if store.captures.contains(where: { $0.sourceId == sourceId }) {
                 // Already filed; the entry goes once that is on disk.
                 if store.flush() {
                     try? pending.remove(sourceId: sourceId)
+                    lockedStage.remove(sourceId: sourceId)
                 }
+                continue
+            }
+            if workspace.vault.hasStagedCopy(of: sourceId), Date().timeIntervalSince(createdAt) < 7 * 24 * 3600 {
+                // Later words couldn't be merged yet (the vault's journal wasn't written): organized once
+                // they are, not from the older copy.
                 continue
             }
             guard let source = workspace.sources.first(where: { $0.id == sourceId }) else {
                 // Not merged yet (or forgotten); give up after a week.
-                if Date().timeIntervalSince(entry.createdAt) > 7 * 24 * 3600 {
+                if Date().timeIntervalSince(createdAt) > 7 * 24 * 3600 {
                     try? pending.remove(sourceId: sourceId)
                 }
                 continue
             }
-            let record = CaptureRecord(
-                sourceId: sourceId,
-                createdAt: entry.createdAt,
-                durationMs: entry.durationMs,
-                localeIdentifier: entry.localeIdentifier,
-                speechEngine: entry.speechEngine,
-                mode: entry.mode,
-                trigger: entry.trigger,
-                organizer: nil,
-                organizerReason: "",
-                organizedAfterUnlock: entry.savedWhileLocked,
-                recoveredAfterInterruption: entry.interrupted
-            )
-            let language = CaptureLanguage(rawValue: entry.localeIdentifier) ?? settings.language
+            let record: CaptureRecord
+            if let entry {
+                record = CaptureRecord(
+                    sourceId: sourceId,
+                    createdAt: entry.createdAt,
+                    durationMs: entry.durationMs,
+                    localeIdentifier: entry.localeIdentifier,
+                    speechEngine: entry.speechEngine,
+                    mode: entry.mode,
+                    trigger: entry.trigger,
+                    organizer: nil,
+                    organizerReason: "",
+                    organizedAfterUnlock: entry.savedWhileLocked || sealedRecord != nil,
+                    recoveredAfterInterruption: entry.interrupted
+                )
+            } else if let sealedRecord {
+                record = CaptureRecord(
+                    sourceId: sourceId,
+                    createdAt: sealedRecord.createdAt,
+                    durationMs: sealedRecord.durationMs,
+                    localeIdentifier: sealedRecord.localeIdentifier,
+                    speechEngine: sealedRecord.speechEngine,
+                    mode: sealedRecord.mode,
+                    trigger: sealedRecord.trigger,
+                    organizer: nil,
+                    organizerReason: "",
+                    organizedAfterUnlock: true,
+                    recoveredAfterInterruption: sealedRecord.recoveredAfterInterruption
+                )
+            } else {
+                continue
+            }
+            let language = CaptureLanguage(rawValue: record.localeIdentifier) ?? settings.language
             guard let (outcome, organized) = await organizeLatest(
                 source,
                 mode: record.mode,
                 preference: settings.organizer,
                 language: language,
-                now: entry.createdAt
+                now: record.createdAt
             ) else {
                 _ = dropForgotten(sourceId)
                 continue
@@ -342,6 +394,7 @@ final class CaptureFiler {
                 r.organizerReason = "You chose Apple Intelligence only."
                 guard store.commitDurably({ store.recordCaptureProblem(r, problem: problem) }) != nil else { return }
                 try? pending.remove(sourceId: sourceId)
+                lockedStage.remove(sourceId: sourceId)
             }
         }
     }
@@ -350,6 +403,10 @@ final class CaptureFiler {
         case filed
         case locked
         case unreadable
+        /// Organized from words that are no longer the transcript in the vault (a correction made to its
+        /// checkpoint was kept when it was merged, or it was corrected since): organized again from the
+        /// vault's copy, with the sealed record's details. The sealed result goes once that is filed.
+        case stale(CaptureRecord)
     }
 
     private func fileSealedResult(sourceId: UUID, workspace: MemoryWorkspaceModel) -> SealedFiling {
@@ -372,11 +429,15 @@ final class CaptureFiler {
                 return .filed
             }
         }
+        if let current = workspace.sources.first(where: { $0.id == sourceId }),
+           current.segments.map(\.text) != result.source.segments.map(\.text) {
+            return .stale(result.record)
+        }
         guard store.commitDurably({ store.applyLockedCapture(result) }) != nil else { return .locked }
         lockedStage.remove(sourceId: sourceId)
         try? pending.remove(sourceId: sourceId)
         if let latest = workspace.sources.first(where: { $0.id == sourceId }), latest.revision != result.source.revision {
-            // Corrected in Notebook after unlock, before this was filed: its citations follow the correction.
+            // Same words, newer revision: its citations follow the vault's copy.
             store.handleSourceCorrected(old: result.source, new: latest)
         }
         return .filed

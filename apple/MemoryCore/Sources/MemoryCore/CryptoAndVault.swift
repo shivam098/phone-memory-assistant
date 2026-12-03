@@ -276,7 +276,7 @@ public final class EncryptedVault: @unchecked Sendable {
         /// A forgotten source; staged copies of it are never merged back.
         case deleteSource(UUID)
         /// The source's copy is a checkpoint of a capture that was still being spoken, so a later
-        /// checkpoint or the finished transcript may replace it.
+        /// checkpoint or the finished transcript may replace it (keeping any correction the user made).
         case checkpointCopy(UUID, sequence: Int64)
     }
 
@@ -392,7 +392,7 @@ public final class EncryptedVault: @unchecked Sendable {
 
     /// Seals a Source generated while locked (Class B staging) using only the vault's P-256 public key.
     /// Staging the same source again replaces its earlier sealed copy. A checkpoint (`isCheckpoint`) is a
-    /// thought still being spoken: it never replaces a finished or corrected copy at the merge.
+    /// thought still being spoken: it never replaces a finished copy at the merge.
     public func stageSourceWhileLocked(_ source: Source, isCheckpoint: Bool = false) throws {
         lockQueue.lock()
         defer { lockQueue.unlock() }
@@ -410,6 +410,14 @@ public final class EncryptedVault: @unchecked Sendable {
         lockQueue.lock()
         defer { lockQueue.unlock() }
         deleteStagedFilesLocked(for: source.id)
+    }
+
+    /// Whether a copy of the source staged while locked is waiting to be merged (read from file names only).
+    public func hasStagedCopy(of id: UUID) -> Bool {
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        let files = (try? FileManager.default.contentsOfDirectory(at: stagedDir, includingPropertiesForKeys: nil)) ?? []
+        return files.contains { $0.lastPathComponent.hasSuffix("-\(id.uuidString).stage") }
     }
 
     private func stagedFile(for source: Source) -> URL {
@@ -443,8 +451,9 @@ public final class EncryptedVault: @unchecked Sendable {
 
     /// Moves copies staged while locked into the journal. A staged copy replaces the vault's copy only when
     /// it is newer: a finished transcript replaces a checkpoint and a later checkpoint an earlier one, but
-    /// nothing replaces a finished or corrected source or brings back a forgotten one. Staged files are
-    /// deleted only after the journal is written, and an unreadable one is left for a later attempt.
+    /// nothing replaces a finished source or brings back a forgotten one. A newer copy of a checkpoint the
+    /// user corrected keeps the correction (`keepingCorrections`). Staged files are deleted only after the
+    /// journal is written, and an unreadable one is left for a later attempt.
     private func mergeStagedLockedOutputsLocked(vaultKey: Data) throws {
         guard let privKey = try keyStore.loadKey(account: hybridPrivAccount, tier: .vaultUnlockedOnly) else { return }
         let files = ((try? FileManager.default.contentsOfDirectory(at: stagedDir, includingPropertiesForKeys: nil)) ?? [])
@@ -456,20 +465,34 @@ public final class EncryptedVault: @unchecked Sendable {
         for file in files {
             guard let raw = try? Data(contentsOf: file),
                   let plain = try? HybridVaultSealer.openWithPrivateKey(raw, recipientPrivateKeyRaw: privKey),
-                  let staged = Self.decodeStaged(plain) else { continue }
+                  let decoded = Self.decodeStaged(plain) else { continue }
             merged.append(file)
+            let staged = decoded.staged
             let id = staged.source.id
             guard !forgottenIds.contains(id) else { continue }
+            guard let current = sourcesMap[id] else {
+                sourcesMap[id] = staged.source
+                checkpointCopies[id] = staged.checkpoint
+                changed = true
+                continue
+            }
+            if decoded.isLegacy {
+                if keepLegacyCopyLocked(staged.source, besides: current) { changed = true }
+                continue
+            }
             let isNewer: Bool
-            if sourcesMap[id] == nil {
-                isNewer = true
-            } else if let current = checkpointCopies[id] {
-                isNewer = staged.checkpoint.map { $0 > current } ?? true
+            if let currentCheckpoint = checkpointCopies[id] {
+                isNewer = staged.checkpoint.map { $0 > currentCheckpoint } ?? true
             } else {
-                isNewer = false
+                // A checkpoint corrected by a build that dropped its checkpoint mark: only the finished
+                // transcript follows it, and a copy staged before the correction changes nothing.
+                isNewer = staged.checkpoint == nil && current.origin == .quickCapture
+                    && current.segments.contains { $0.provenance == .userCorrected }
             }
             guard isNewer else { continue }
-            sourcesMap[id] = staged.source
+            let next = Self.keepingCorrections(of: current, heard: staged.source)
+            guard next != current || checkpointCopies[id] != staged.checkpoint else { continue }
+            sourcesMap[id] = next
             checkpointCopies[id] = staged.checkpoint
             changed = true
         }
@@ -481,10 +504,100 @@ public final class EncryptedVault: @unchecked Sendable {
         }
     }
 
-    private static func decodeStaged(_ plain: Data) -> StagedSource? {
-        if let staged = try? JSONDecoder().decode(StagedSource.self, from: plain) { return staged }
-        // Copies staged before versions were recorded count as the earliest checkpoint.
-        return (try? JSONDecoder().decode(Source.self, from: plain)).map { StagedSource(source: $0, checkpoint: 0) }
+    /// A copy staged by a build that didn't record whether it was a checkpoint or the finished
+    /// transcript. When the vault already holds different words for that source, which one is newer
+    /// can't be known, so neither is replaced: unless all its words are already at the start of the
+    /// vault's copy, the staged copy is kept as a separate Notebook transcript. Returns whether anything
+    /// was added.
+    private func keepLegacyCopyLocked(_ legacy: Source, besides current: Source) -> Bool {
+        let words = legacy.segments.map(\.text).joined(separator: "\n")
+        let kept = [current.segments.map(\.text), current.segments.map { $0.priorText ?? $0.text }]
+            .map { $0.joined(separator: "\n") }
+        if kept.contains(where: { Self.startsWithWords(words, $0) }) { return false }
+        let copyId = Self.derivedId(legacy.id, "legacy-staged-copy")
+        guard sourcesMap[copyId] == nil, !forgottenIds.contains(copyId) else { return false }
+        var copy = legacy
+        copy.id = copyId
+        for index in copy.segments.indices {
+            copy.segments[index].id = Self.derivedId(copyId, "segment-\(index)")
+        }
+        sourcesMap[copyId] = copy
+        return true
+    }
+
+    /// Whether `text` begins with all of `words`, ending at a word boundary.
+    private static func startsWithWords(_ words: String, _ text: String) -> Bool {
+        guard text.hasPrefix(words) else { return false }
+        guard let next = text.dropFirst(words.count).first else { return true }
+        return !(next.isLetter || next.isNumber)
+    }
+
+    /// A stable id derived from another, so retrying the same merge never adds a second copy.
+    private static func derivedId(_ id: UUID, _ purpose: String) -> UUID {
+        var bytes = Array(SHA256.hash(data: Data("\(purpose):\(id.uuidString)".utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+
+    private static func decodeStaged(_ plain: Data) -> (staged: StagedSource, isLegacy: Bool)? {
+        if let staged = try? JSONDecoder().decode(StagedSource.self, from: plain) { return (staged, false) }
+        // Staged before versions were recorded: taken as the earliest checkpoint when the vault has no copy.
+        return (try? JSONDecoder().decode(Source.self, from: plain)).map { (StagedSource(source: $0, checkpoint: 0), true) }
+    }
+
+    /// A newer hearing of a capture whose earlier copy the user corrected. The user's words are kept
+    /// and words heard after them are added. If the recognizer has since changed the corrected words
+    /// (or words before them), the corrected copy is kept as it is and the new hearing follows it as a
+    /// separate segment, so neither is lost. Without a correction the newer hearing is used as it is.
+    static func keepingCorrections(of corrected: Source, heard: Source) -> Source {
+        guard let lastCorrected = corrected.segments.lastIndex(where: { $0.provenance == .userCorrected }),
+              !heard.segments.isEmpty else { return heard }
+        let kept = Array(corrected.segments[...lastCorrected])
+        let heardText = heard.segments.map(\.text).joined(separator: "\n")
+        var result = corrected
+        if kept.count == 1,
+           let merged = applyCorrection(heardBefore: kept[0].priorText ?? kept[0].text, corrected: kept[0].text, to: heardText) {
+            var segment = kept[0]
+            segment.text = merged
+            segment.priorText = heardText
+            segment.endMs = heard.segments.last?.endMs ?? segment.endMs
+            result.segments = [segment]
+        } else {
+            let first = heard.segments[0]
+            let previous = corrected.segments.indices.contains(kept.count) ? corrected.segments[kept.count] : nil
+            result.segments = kept + [Segment(
+                id: previous?.id ?? UUID(),
+                order: (kept.last?.order ?? 0) + 1,
+                text: heardText,
+                provenance: first.provenance,
+                producer: first.producer,
+                startMs: first.startMs,
+                endMs: heard.segments.last?.endMs,
+                audioInput: first.audioInput
+            )]
+        }
+        guard result.segments != corrected.segments else { return corrected }
+        result.revision = max(corrected.revision, heard.revision) + 1
+        return result
+    }
+
+    /// Re-applies the user's edit of `heardBefore` (giving `corrected`) to a later hearing `heard`. The
+    /// end of the edit is widened to a whole word and the edit applies only when `heard` still begins
+    /// with the same words up to there; otherwise nil.
+    static func applyCorrection(heardBefore: String, corrected: String, to heard: String) -> String? {
+        let p = Array(heardBefore), c = Array(corrected), h = Array(heard)
+        func isWord(_ ch: Character) -> Bool { ch.isLetter || ch.isNumber || ch == "'" || ch == "’" }
+        var start = 0
+        while start < p.count, start < c.count, p[start] == c[start] { start += 1 }
+        var tail = 0
+        while tail < p.count - start, tail < c.count - start, p[p.count - 1 - tail] == c[c.count - 1 - tail] { tail += 1 }
+        var end = p.count - tail
+        while end < p.count, isWord(p[end]) { end += 1 }
+        guard h.count >= end, Array(h[..<end]) == Array(p[..<end]), h.count == end || !isWord(h[end]) else { return nil }
+        let correctedEnd = c.count - (p.count - end)
+        return String(c[..<correctedEnd]) + String(h[end...])
     }
 
     public func sources() throws -> [Source] {
@@ -519,6 +632,33 @@ public final class EncryptedVault: @unchecked Sendable {
         try persistJournalLocked(vaultKey: vaultKey)
     }
 
+    /// Saves the finished transcript of a spoken thought and returns the copy now in the vault. A
+    /// correction the user made to its checkpoint in the Notebook while it was still being spoken is
+    /// kept (`keepingCorrections`). A forgotten thought is never saved.
+    @discardableResult
+    public func saveFinishedCapture(_ source: Source) throws -> Source {
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        guard isOpenState else { throw VaultError.locked }
+        guard !forgottenIds.contains(source.id) else {
+            throw VaultError.forgottenImportBlocked("This thought was forgotten.")
+        }
+        let vaultKey = try ensureVaultKeyUnlocked()
+        let previous = sourcesMap[source.id]
+        let previousCheckpoint = checkpointCopies[source.id]
+        let saved = previous.map { Self.keepingCorrections(of: $0, heard: source) } ?? source
+        sourcesMap[source.id] = saved
+        checkpointCopies.removeValue(forKey: source.id)
+        do {
+            try persistJournalLocked(vaultKey: vaultKey)
+        } catch {
+            sourcesMap[source.id] = previous
+            checkpointCopies[source.id] = previousCheckpoint
+            throw error
+        }
+        return saved
+    }
+
     @discardableResult
     public func correctSegment(sourceId: UUID, segmentId: UUID, newText: String) throws -> Source {
         lockQueue.lock()
@@ -536,7 +676,8 @@ public final class EncryptedVault: @unchecked Sendable {
         src.segments[idx] = seg
         src.revision += 1
         sourcesMap[sourceId] = src
-        checkpointCopies.removeValue(forKey: sourceId)
+        // A corrected checkpoint stays a checkpoint: the finished transcript still follows it and keeps
+        // the correction.
         try persistJournalLocked(vaultKey: vaultKey)
         return src
     }

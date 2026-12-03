@@ -245,6 +245,34 @@ final class OrganizerStoreTests: XCTestCase {
         XCTAssertTrue(onDisk.items.contains { $0.id == edit })
     }
 
+    func testObserversHearOnlyAboutFilingsOnDisk() throws {
+        let dir = makeDirectory()
+        let keys = InMemoryKeyMaterialStore()
+        let store = makeStore(dir, keys: keys)
+        store.load()
+        var heard: [[String]] = []
+        var onDiskWhenHeard: [[String]] = []
+        store.onChange = { [unowned store] document in
+            heard.append(document.items.map(\.title))
+            onDiskWhenHeard.append(((try? self.decryptFile(store, keys: keys))?.items ?? []).map(\.title))
+        }
+        let text = "Remind me to stretch at 6."
+        let source = spokenSource(text)
+        let output = RulesOrganizer(now: OrganizerFixture.now, calendar: OrganizerFixture.calendar)
+            .organize(text, listNames: store.lists.map(\.title))
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+        XCTAssertNil(store.commitDurably { store.applyCapture(record(for: source), output: output, source: source) })
+        XCTAssertEqual(heard, [], "a filing taken back is never reported")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        XCTAssertNotNil(store.commitDurably { store.applyCapture(record(for: source), output: output, source: source) })
+        XCTAssertEqual(heard.count, 1)
+        XCTAssertEqual(heard.first?.contains { $0.localizedCaseInsensitiveContains("stretch") }, true)
+        XCTAssertEqual(onDiskWhenHeard, heard, "reported once it is on disk")
+    }
+
     func testReminderEditsChangeTheirNotificationsAtOnce() throws {
         let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
         store.load()
@@ -436,6 +464,36 @@ final class OrganizerStoreTests: XCTestCase {
         XCTAssertTrue(queue.all().isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: queue.fileURL.path))
     }
+
+    func testPendingNoteSurvivesARelaunchWhenItsFolderCantBeWritten() throws {
+        let organizerDir = makeDirectory()
+        let vaultDir = makeDirectory()
+        func entry(_ id: UUID) -> PendingQuickCapture {
+            PendingQuickCapture(sourceId: id, createdAt: OrganizerFixture.now, durationMs: 900, localeIdentifier: "en-IN",
+                                speechEngine: "Test", mode: .organize, trigger: "Test")
+        }
+        let first = UUID(), second = UUID()
+        try PendingQuickCaptureQueue(directory: organizerDir, fallbackDirectory: vaultDir).append(entry(first))
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: organizerDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: organizerDir.path) }
+        try PendingQuickCaptureQueue(directory: organizerDir, fallbackDirectory: vaultDir).append(entry(second))
+        XCTAssertThrowsError(try PendingQuickCaptureQueue(directory: organizerDir).append(entry(second)), "no fallback: a real failure")
+
+        let relaunched = PendingQuickCaptureQueue(directory: organizerDir, fallbackDirectory: vaultDir)
+        XCTAssertEqual(Set(relaunched.all().map(\.sourceId)), [first, second])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: vaultDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vaultDir.path) }
+        XCTAssertThrowsError(try relaunched.append(entry(UUID())), "neither folder can be written")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: organizerDir.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vaultDir.path)
+        try relaunched.remove(sourceId: second)
+        try relaunched.remove(sourceId: first)
+        XCTAssertTrue(relaunched.all().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(relaunched.fallbackFileURL).path))
+    }
 }
 
 @MainActor
@@ -610,5 +668,118 @@ final class QuickCaptureWorkspaceTests: XCTestCase {
         // Nor does the finished capture once it is saved.
         XCTAssertEqual(try relaunched.saveQuickCapture(source), .forgotten)
         XCTAssertNil(relaunched.sources.first { $0.id == id })
+    }
+
+    func testLegacyStagedCopyIsKeptBesideADifferentVaultCopy() throws {
+        let dir = OrganizerFixture.scratchDirectory("workspace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = InMemoryKeyMaterialStore()
+        let ws = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        let started = Date()
+        let stagedDir = ws.vault.directory.appendingPathComponent("staged-sealed")
+        // Written by a build that staged the bare transcript, without saying if it was a checkpoint.
+        func stageLegacy(_ source: Source) throws {
+            let sealed = try ws.vault.sealForUnlock(JSONEncoder().encode(source))
+            try sealed.write(to: stagedDir.appendingPathComponent("\(source.createdAt)-\(source.id.uuidString).stage"))
+        }
+        func relaunched() throws -> MemoryWorkspaceModel {
+            try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        }
+
+        let id = UUID()
+        try ws.vault.saveSource(Source.quickCapture(id: id, createdAt: started, text: "buy", producer: "t", durationMs: 900))
+        let legacy = Source.quickCapture(id: id, createdAt: started, text: "buy milk and eggs", producer: "t", durationMs: 2000)
+        try stageLegacy(legacy)
+        var upgraded = try relaunched()
+        XCTAssertEqual(upgraded.sources.first { $0.id == id }?.segments.map(\.text), ["buy"], "neither copy is guessed newer")
+        let kept = try XCTUnwrap(upgraded.sources.first { $0.id != id })
+        XCTAssertEqual(kept.segments.map(\.text), ["buy milk and eggs"])
+        XCTAssertEqual(kept.createdAt, legacy.createdAt)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stagedDir.path), [])
+
+        // Merging the same copy again adds nothing, and a forgotten copy stays forgotten.
+        try stageLegacy(legacy)
+        upgraded = try relaunched()
+        XCTAssertEqual(upgraded.sources.count, 2)
+        try upgraded.forgetSource(id: kept.id)
+        try stageLegacy(legacy)
+        upgraded = try relaunched()
+        XCTAssertEqual(upgraded.sources.map(\.id), [id])
+
+        // Words already at the start of the vault's copy, or a copy the vault doesn't have, add no duplicate.
+        let other = UUID()
+        try upgraded.vault.saveSource(Source.quickCapture(id: other, createdAt: started, text: "call the bank today", producer: "t", durationMs: 900))
+        try stageLegacy(Source.quickCapture(id: other, createdAt: started, text: "call the bank", producer: "t", durationMs: 900))
+        let onlyStaged = UUID()
+        try stageLegacy(Source.quickCapture(id: onlyStaged, createdAt: started, text: "water the plants", producer: "t", durationMs: 900))
+        upgraded = try relaunched()
+        XCTAssertEqual(upgraded.sources.count, 3)
+        XCTAssertEqual(upgraded.sources.first { $0.id == other }?.segments.first?.text, "call the bank today")
+        XCTAssertEqual(upgraded.sources.first { $0.id == onlyStaged }?.segments.first?.text, "water the plants")
+    }
+
+    func testCorrectedCheckpointKeepsTheCorrectionWhenTheCaptureFinishes() throws {
+        let dir = OrganizerFixture.scratchDirectory("workspace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = InMemoryKeyMaterialStore()
+        let ws = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        let started = Date()
+        func spoken(_ id: UUID, _ text: String) -> Source {
+            Source.quickCapture(id: id, createdAt: started, text: text, producer: "t", durationMs: 900)
+        }
+        /// The checkpoint shows in Notebook and is corrected there while the thought is still spoken.
+        func correctedCheckpoint(_ id: UUID, heard: String, corrected: String) throws -> Source {
+            try ws.checkpointQuickCapture(spoken(id, heard))
+            ws.refreshAll()
+            let segment = try XCTUnwrap(ws.sources.first { $0.id == id }?.segments.first)
+            try ws.correctSegment(sourceId: id, segmentId: segment.id, newText: corrected)
+            return try XCTUnwrap(ws.sources.first { $0.id == id })
+        }
+        func relaunchedSource(_ id: UUID) throws -> Source? {
+            try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+                .sources.first { $0.id == id }
+        }
+
+        // Stop while unlocked.
+        let call = UUID()
+        let corrected = try correctedCheckpoint(call, heard: "call Dan", corrected: "call Jan")
+        XCTAssertEqual(try ws.saveQuickCapture(spoken(call, "call Dan at six")), .saved)
+        let saved = try XCTUnwrap(ws.sources.first { $0.id == call })
+        XCTAssertEqual(saved.segments.map(\.text), ["call Jan at six"])
+        XCTAssertEqual(saved.segments.first?.provenance, .userCorrected)
+        XCTAssertGreaterThan(saved.revision, corrected.revision, "a new revision, so organizing reads the saved words")
+        XCTAssertEqual(try relaunchedSource(call), saved)
+
+        // A later checkpoint, then Stop on a locked iPhone.
+        let buy = UUID()
+        _ = try correctedCheckpoint(buy, heard: "buy milk", corrected: "buy oat milk")
+        try ws.checkpointQuickCapture(spoken(buy, "buy milk and"))
+        ws.refreshAll()
+        XCTAssertEqual(ws.sources.first { $0.id == buy }?.segments.map(\.text), ["buy oat milk and"])
+        keys.setDeviceLocked(true)
+        ws.handleVaultLockTransition(locked: true)
+        XCTAssertEqual(try ws.saveQuickCapture(spoken(buy, "buy milk and eggs")), .stagedWhileLocked)
+        keys.setDeviceLocked(false)
+        ws.handleVaultLockTransition(locked: false)
+        XCTAssertEqual(ws.sources.first { $0.id == buy }?.segments.map(\.text), ["buy oat milk and eggs"])
+        XCTAssertEqual(try relaunchedSource(buy)?.segments.map(\.text), ["buy oat milk and eggs"])
+
+        // The recognizer changed the corrected words: both are kept rather than guessing.
+        let note = UUID()
+        _ = try correctedCheckpoint(note, heard: "call Dan", corrected: "call Jan")
+        XCTAssertEqual(try ws.saveQuickCapture(spoken(note, "cool Dan at six")), .saved)
+        XCTAssertEqual(ws.sources.first { $0.id == note }?.segments.map(\.text), ["call Jan", "cool Dan at six"])
+    }
+
+    func testReapplyingACorrectionToALaterHearing() {
+        func apply(_ heardBefore: String, _ corrected: String, _ heard: String) -> String? {
+            EncryptedVault.applyCorrection(heardBefore: heardBefore, corrected: corrected, to: heard)
+        }
+        XCTAssertEqual(apply("call Dan", "call Jan", "call Dan at six"), "call Jan at six")
+        XCTAssertEqual(apply("buy milk", "buy oat milk", "buy milk and eggs"), "buy oat milk and eggs")
+        XCTAssertEqual(apply("call Dan now", "call Dan", "call Dan now please"), "call Dan please")
+        XCTAssertEqual(apply("call Dan", "call Jan", "call Dan"), "call Jan")
+        XCTAssertNil(apply("call Dan", "call Jan", "call Danny"), "a word that grew isn't the corrected word")
+        XCTAssertNil(apply("call Dan", "call Jan", "cool Dan at six"))
     }
 }

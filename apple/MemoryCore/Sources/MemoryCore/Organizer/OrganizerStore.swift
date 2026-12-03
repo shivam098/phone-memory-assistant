@@ -44,7 +44,8 @@ public final class OrganizerStore: ObservableObject {
 
     public let directory: URL
     public var fileURL: URL { directory.appendingPathComponent(Self.fileName) }
-    /// Called after every change while loaded (reminder reconciliation, widget snapshot).
+    /// Called after every change while loaded (reminder reconciliation, widget snapshot). A change made
+    /// through `commitDurably` is reported only once it is on disk, and not at all if it is taken back.
     public var onChange: ((OrganizerDocument) -> Void)?
 
     private let keyStore: KeyMaterialStore
@@ -53,6 +54,8 @@ public final class OrganizerStore: ObservableObject {
     private var keyData: Data?
     private var saveTask: Task<Void, Never>?
     private var undoStack: [OrganizerDocument] = []
+    private var isCommitting = false
+    private var changedWhileCommitting = false
     public private(set) var hasUnsavedChanges = false
 
     public init(
@@ -251,19 +254,29 @@ public final class OrganizerStore: ObservableObject {
 
     /// Applies a change and writes it to disk at once. If the change can't be made or written, it is
     /// taken back (earlier unsaved edits stay) and nil is returned, so a capture is never reported as
-    /// filed while it exists only in memory.
+    /// filed while it exists only in memory. `onChange` hears about the change only after it is written.
     public func commitDurably<T>(_ change: () -> T?) -> T? {
-        guard state == .loaded else { return nil }
+        guard state == .loaded, !isCommitting else { return nil }
         let before = (document: document, undoStack: undoStack, canUndo: canUndo, unsaved: hasUnsavedChanges)
-        guard let result = change() else { return nil }
-        if flush() { return result }
+        isCommitting = true
+        let result = change()
+        isCommitting = false
+        let changed = changedWhileCommitting
+        changedWhileCommitting = false
+        guard let result else {
+            if changed { notify() }
+            return nil
+        }
+        if flush() {
+            if changed { notify() }
+            return result
+        }
         guard state == .loaded else { return nil }
         document = before.document
         undoStack = before.undoStack
         canUndo = before.canUndo
         hasUnsavedChanges = false
         if before.unsaved { scheduleSave() }
-        notify()
         return nil
     }
 
@@ -284,6 +297,10 @@ public final class OrganizerStore: ObservableObject {
 
     private func notify() {
         guard state == .loaded else { return }
+        guard !isCommitting else {
+            changedWhileCommitting = true
+            return
+        }
         onChange?(document)
     }
 
@@ -1031,39 +1048,66 @@ public struct LockedCaptureStage: Sendable {
 }
 
 /// Content-free list of captures sealed while locked (or while the organized items file couldn't be
-/// opened), organized after unlock. Class C so it can be written while the iPhone is locked.
+/// opened), organized after unlock. Class C so it can be written while the iPhone is locked. When its
+/// own folder can't be written, entries go to a second file in `fallbackDirectory` (the vault's folder),
+/// so a saved capture can still be organized at the next launch.
 public struct PendingQuickCaptureQueue: Sendable {
+    public static let fileName = "quick-capture.pending.json"
     public let fileURL: URL
+    public let fallbackFileURL: URL?
 
-    public init(directory: URL) {
-        self.fileURL = directory.appendingPathComponent("quick-capture.pending.json")
+    public init(directory: URL, fallbackDirectory: URL? = nil) {
+        fileURL = directory.appendingPathComponent(Self.fileName)
+        fallbackFileURL = fallbackDirectory?.appendingPathComponent(Self.fileName)
     }
 
+    /// Every entry. One in the fallback file was written after its own file couldn't be, so it wins.
     public func all() -> [PendingQuickCapture] {
-        guard let data = try? Data(contentsOf: fileURL),
-              let items = try? JSONDecoder().decode([PendingQuickCapture].self, from: data) else { return [] }
-        return items.sorted { $0.createdAt < $1.createdAt }
+        let fallback = fallbackFileURL.map(Self.read) ?? []
+        let ids = Set(fallback.map(\.sourceId))
+        return (fallback + Self.read(fileURL).filter { !ids.contains($0.sourceId) })
+            .sorted { $0.createdAt < $1.createdAt }
     }
 
+    /// Adds or replaces the entry for `pending.sourceId`. Throws only if no file could be written.
     public func append(_ pending: PendingQuickCapture) throws {
-        var items = all().filter { $0.sourceId != pending.sourceId }
-        items.append(pending)
-        try write(items)
+        do {
+            try Self.write(Self.read(fileURL).filter { $0.sourceId != pending.sourceId } + [pending], to: fileURL)
+        } catch {
+            guard let fallbackFileURL else { throw error }
+            try Self.write(Self.read(fallbackFileURL).filter { $0.sourceId != pending.sourceId } + [pending], to: fallbackFileURL)
+            return
+        }
+        if let fallbackFileURL { try? Self.remove(pending.sourceId, from: fallbackFileURL) }
     }
 
     public func remove(sourceId: UUID) throws {
-        let items = all()
-        let remaining = items.filter { $0.sourceId != sourceId }
-        guard remaining.count != items.count else { return }
-        try write(remaining)
+        var failure: Error?
+        for url in [fileURL] + [fallbackFileURL].compactMap({ $0 }) {
+            do { try Self.remove(sourceId, from: url) } catch { failure = error }
+        }
+        if let failure { throw failure }
     }
 
-    private func write(_ items: [PendingQuickCapture]) throws {
+    private static func read(_ url: URL) -> [PendingQuickCapture] {
+        guard let data = try? Data(contentsOf: url),
+              let items = try? JSONDecoder().decode([PendingQuickCapture].self, from: data) else { return [] }
+        return items
+    }
+
+    private static func remove(_ sourceId: UUID, from url: URL) throws {
+        let items = read(url)
+        let remaining = items.filter { $0.sourceId != sourceId }
+        guard remaining.count != items.count else { return }
+        try write(remaining, to: url)
+    }
+
+    private static func write(_ items: [PendingQuickCapture], to url: URL) throws {
         if items.isEmpty {
-            try? FileManager.default.removeItem(at: fileURL)
+            try FileManager.default.removeItem(at: url)
             return
         }
         let data = try JSONEncoder().encode(items)
-        try ProtectedFileSystem.writeProtected(data, to: fileURL, protection: .classCUntilFirstUserAuth)
+        try ProtectedFileSystem.writeProtected(data, to: url, protection: .classCUntilFirstUserAuth)
     }
 }

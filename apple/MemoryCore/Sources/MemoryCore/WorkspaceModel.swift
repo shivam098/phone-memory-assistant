@@ -556,8 +556,10 @@ public final class MemoryWorkspaceModel: ObservableObject {
         case forgotten
     }
 
-    /// Saves the transcript of a spoken thought (`docs/product-spec.md`, Spoken capture). While the iPhone is locked
-    /// the source is sealed with the vault's public key and merged on the next unlock.
+    /// Saves the transcript of a spoken thought (`docs/product-spec.md`, Spoken capture). A correction made
+    /// to its checkpoint in the Notebook while it was being spoken is kept, so the copy in `sources` may
+    /// differ from `source`. While the iPhone is locked the source is sealed with the vault's public key and
+    /// merged on the next unlock.
     @discardableResult
     public func saveQuickCapture(_ source: Source) throws -> QuickCaptureSaveResult {
         let text = source.segments.map(\.text).joined(separator: "\n")
@@ -571,7 +573,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
                 return .forgotten
             }
             do {
-                try vault.saveSource(source)
+                try vault.saveFinishedCapture(source)
                 // A checkpoint sealed while it was being spoken is older than this copy (the merge would
                 // skip it anyway).
                 vault.discardStagedCopy(of: source)

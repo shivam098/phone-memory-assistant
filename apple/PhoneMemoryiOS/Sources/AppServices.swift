@@ -81,7 +81,7 @@ final class AppServices: ObservableObject {
         let organizerDirectory = appSupport.appendingPathComponent("PhoneMemoryOrganizer", isDirectory: true)
         try? ProtectedFileSystem.prepareDirectory(organizerDirectory)
         let store = OrganizerStore(directory: organizerDirectory, keyStore: keyStore)
-        let queue = PendingQuickCaptureQueue(directory: organizerDirectory)
+        let queue = PendingQuickCaptureQueue(directory: organizerDirectory, fallbackDirectory: builtWorkspace?.vault.directory)
         let recorder = IOSAudioCaptureController(workspace: builtWorkspace, bgCoordinator: bgCoordinator)
         let filer = CaptureFiler(
             workspace: builtWorkspace,
