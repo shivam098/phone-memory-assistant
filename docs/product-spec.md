@@ -500,6 +500,9 @@ and control, and `phonememory://capture?mode=later`.
     reminder removes or replaces its notification in the same change, and
     leaving the app finishes any notification update under a short background
     task, so an alert never fires for a reminder that is already done or moved.
+    The latest edit wins: an update still waiting for iOS is checked against it
+    before and after iOS takes it, so it can't bring back a deleted reminder or
+    an earlier time, and leaving the app waits for updates still on their way.
     A reminder deleted or forgotten while its capture was still being filed
     isn't scheduled.
   - **What shows:** the notification text is the reminder's title. iOS's Show

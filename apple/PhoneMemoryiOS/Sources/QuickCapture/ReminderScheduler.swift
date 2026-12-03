@@ -26,17 +26,18 @@ enum ReminderScheduleOutcome: Equatable {
 /// reminder with a time in the future. Nothing leaves the iPhone; the notification text is the
 /// reminder's title, and iOS's "Show Previews" setting decides whether it appears on the Lock Screen.
 /// The user asked for each reminder, so they are Time Sensitive; no other notification should be.
+/// `ReminderSync` decides what is pending, so the latest edit wins over anything still waiting for iOS.
 @MainActor
 final class ReminderScheduler: ObservableObject {
-    static let identifierPrefix = "pm.reminder."
     nonisolated static let itemIdKey = "pmItemId"
-    private static let signatureKey = "pmSignature"
-    /// Leads the stored signature. A new version when the notification's content changes makes `reconcile`
+    fileprivate static let signatureKey = "pmSignature"
+    /// Leads the stored signature. A new version when the notification's content changes makes the reconcile
     /// replace reminders still pending from an earlier build; v2 made them Time Sensitive.
     private static let contentVersion = "v2|"
 
     @Published private(set) var authorization: UNAuthorizationStatus = .notDetermined {
         didSet {
+            sync.alertsAllowed = [.authorized, .provisional, .ephemeral].contains(authorization)
             if authorization != oldValue { onAuthorizationChange(authorization) }
         }
     }
@@ -44,53 +45,38 @@ final class ReminderScheduler: ObservableObject {
     /// Phone Memory's "Time Sensitive Notifications" switch in Settings, as of the last refresh. Shown in
     /// Capture settings only; reminders are scheduled the same way whatever it says.
     @Published private(set) var timeSensitive: UNNotificationSetting = .notSupported
-    private var reconcileTask: Task<Void, Never>?
-    /// The notifications the last change asked for (item id → signature); the next change is applied
-    /// against it at once. Nil until the first change after launch.
-    private var lastPlan: [UUID: String]?
     /// Items whose notification must stay even though the organizer doesn't list them yet: reminders
     /// scheduled while the iPhone was locked, before their capture is filed at unlock (spec: Locked capture).
-    var protectedItemIds: @MainActor () -> Set<UUID> = { [] }
+    var protectedItemIds: @MainActor () -> Set<UUID> {
+        get { sync.protectedItemIds }
+        set { sync.protectedItemIds = newValue }
+    }
+    private let sync: ReminderSync
+
+    init() {
+        let center = SystemReminderCenter()
+        sync = ReminderSync(center: center, contentVersion: Self.contentVersion)
+        center.onStatus = { [weak self] status in
+            self?.authorization = status
+        }
+    }
 
     /// Schedules the reminders of a capture that was just filed, right away (also while the iPhone is
     /// locked), rather than waiting for the debounced reconcile, which may not run before iOS suspends
-    /// the app. Uses the same identifiers and signatures as `reconcile`, so nothing is scheduled twice.
-    /// `stillWanted` is asked just before each notification is added, so one whose item was deleted
-    /// or forgotten while this waited for iOS isn't scheduled.
+    /// the app. Uses the same identifiers and signatures as the reconcile, so nothing is scheduled twice.
+    /// `stillWanted` is asked just before each notification is added and again once iOS has it, so one
+    /// whose item was deleted or forgotten while this waited for iOS isn't left scheduled.
     func scheduleNow(
         _ items: [OrganizedItem],
         canAskPermission: Bool,
         stillWanted: (UUID) -> Bool = { _ in true }
     ) async -> ReminderScheduleOutcome {
-        let now = Date()
-        let due = items.filter { $0.kind == .reminder && !$0.isDone && ($0.remindAt ?? .distantPast) > now }
-        guard !due.isEmpty else { return .none }
-        let center = UNUserNotificationCenter.current()
-        var status = await center.notificationSettings().authorizationStatus
-        if status == .notDetermined, canAskPermission {
-            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-            status = await center.notificationSettings().authorizationStatus
+        switch await sync.scheduleNow(items, canAskPermission: canAskPermission, stillWanted: stillWanted) {
+        case .nothingDue: return .none
+        case .scheduled(let count): return .scheduled(count)
+        case .notAllowed: return .notAllowed
+        case .needsPermission: return .needsPermission
         }
-        authorization = status
-        switch status {
-        case .authorized, .provisional, .ephemeral:
-            break
-        case .notDetermined:
-            return .needsPermission
-        default:
-            return .notAllowed
-        }
-        var scheduled = 0
-        for item in due {
-            guard stillWanted(item.id), let request = Self.request(for: item) else { continue }
-            do {
-                try await center.add(request)
-                scheduled += 1
-            } catch {
-                continue
-            }
-        }
-        return .scheduled(scheduled)
     }
 
     func refreshAuthorization() async {
@@ -111,91 +97,69 @@ final class ReminderScheduler: ObservableObject {
     /// alerts are allowed), so leaving the app right after an edit leaves no stale alert. A debounced
     /// full reconcile follows; `reconcileNow` runs it before the app is suspended.
     func scheduleReconcile(items: [OrganizedItem], canAskPermission: Bool) {
-        applyChangesNow(items)
-        reconcileTask?.cancel()
-        reconcileTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled else { return }
-            await self?.reconcile(items: items, canAskPermission: canAskPermission)
-        }
+        sync.update(items: items, canAskPermission: canAskPermission)
     }
 
-    /// Runs the reconcile now instead of after the debounce (the app is going to the background).
+    /// Runs the reconcile now instead of after the debounce (the app is going to the background), once
+    /// any notification still on its way to iOS has arrived.
     func reconcileNow(items: [OrganizedItem]) async {
-        reconcileTask?.cancel()
-        reconcileTask = nil
-        await reconcile(items: items, canAskPermission: false)
+        await sync.drain(items: items)
     }
 
-    private func applyChangesNow(_ items: [OrganizedItem]) {
-        let plan = ReminderPlan.signatures(items, now: Date())
-        defer { lastPlan = plan }
-        guard let previous = lastPlan else { return }
-        let change = ReminderPlan.changes(from: previous, to: plan, keep: protectedItemIds())
-        let center = UNUserNotificationCenter.current()
-        if !change.remove.isEmpty {
-            center.removePendingNotificationRequests(withIdentifiers: change.remove.map { Self.identifierPrefix + $0.uuidString })
-        }
-        guard !change.schedule.isEmpty, [.authorized, .provisional, .ephemeral].contains(authorization) else { return }
-        for item in items where change.schedule.contains(item.id) {
-            if let request = Self.request(for: item) {
-                center.add(request) { _ in }
-            }
-        }
-    }
-
-    func reconcile(items: [OrganizedItem], canAskPermission: Bool) async {
-        let center = UNUserNotificationCenter.current()
-        let wanted = ReminderPlan.wanted(items, now: Date())
-
-        var status = await center.notificationSettings().authorizationStatus
-        if status == .notDetermined, !wanted.isEmpty, canAskPermission {
-            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-            status = await center.notificationSettings().authorizationStatus
-        }
-        authorization = status
-        guard status == .authorized || status == .provisional || status == .ephemeral else { return }
-
-        let pending = await center.pendingNotificationRequests()
-        var existing: [String: String] = [:]
-        for request in pending where request.identifier.hasPrefix(Self.identifierPrefix) {
-            existing[request.identifier] = request.content.userInfo[Self.signatureKey] as? String ?? ""
-        }
-        var keep = Set(protectedItemIds().map { Self.identifierPrefix + $0.uuidString })
-        for item in wanted {
-            guard let request = Self.request(for: item) else { continue }
-            keep.insert(request.identifier)
-            if existing[request.identifier] == Self.signature(of: request) { continue }
-            try? await center.add(request)
-        }
-        let stale = existing.keys.filter { !keep.contains($0) }
-        if !stale.isEmpty {
-            center.removePendingNotificationRequests(withIdentifiers: stale)
-        }
-    }
-
-    private static func request(for item: OrganizedItem) -> UNNotificationRequest? {
-        guard let at = item.remindAt, let signature = ReminderPlan.signature(of: item) else { return nil }
+    fileprivate static func request(for reminder: ReminderNotification) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = "Reminder"
-        content.body = item.title
+        content.body = reminder.title
         content.sound = .default
         content.threadIdentifier = "pm.reminders"
         // Breaks through a Focus and the scheduled summary. When Time Sensitive is off for Phone Memory in
         // Settings, or the build lacks the entitlement, iOS delivers it as an ordinary notification, so
         // nothing here depends on that setting.
         content.interruptionLevel = .timeSensitive
-        content.userInfo = [itemIdKey: item.id.uuidString, signatureKey: contentVersion + signature]
-        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: at)
+        content.userInfo = [itemIdKey: reminder.itemId.uuidString, signatureKey: reminder.signature]
+        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: reminder.fireDate)
         return UNNotificationRequest(
-            identifier: identifierPrefix + item.id.uuidString,
+            identifier: reminder.identifier,
             content: content,
             trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
         )
     }
+}
 
-    private static func signature(of request: UNNotificationRequest) -> String {
-        request.content.userInfo[signatureKey] as? String ?? ""
+/// The notification center `ReminderSync` works against.
+@MainActor
+private final class SystemReminderCenter: ReminderNotificationCenter {
+    var onStatus: @MainActor (UNAuthorizationStatus) -> Void = { _ in }
+    private let center = UNUserNotificationCenter.current()
+
+    func permission() async -> ReminderAlertPermission {
+        let status = await center.notificationSettings().authorizationStatus
+        onStatus(status)
+        switch status {
+        case .authorized, .provisional, .ephemeral: return .allowed
+        case .notDetermined: return .notDetermined
+        default: return .denied
+        }
+    }
+
+    func requestPermission() async {
+        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+    }
+
+    func pendingReminders() async -> [String: String] {
+        var existing: [String: String] = [:]
+        for request in await center.pendingNotificationRequests() where request.identifier.hasPrefix(ReminderSync.identifierPrefix) {
+            existing[request.identifier] = request.content.userInfo[ReminderScheduler.signatureKey] as? String ?? ""
+        }
+        return existing
+    }
+
+    func add(_ reminder: ReminderNotification) async throws {
+        try await center.add(ReminderScheduler.request(for: reminder))
+    }
+
+    func removePending(_ identifiers: [String]) {
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
     }
 }
 
