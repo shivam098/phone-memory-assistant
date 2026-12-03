@@ -515,6 +515,9 @@ and control, and `phonememory://capture?mode=later`.
     reminder removes or replaces its notification in the same change, and
     leaving the app finishes any notification update under a short background
     task, so an alert never fires for a reminder that is already done or moved.
+    The latest edit wins: an update still waiting for iOS is checked against it
+    before and after iOS takes it, so it can't bring back a deleted reminder or
+    an earlier time, and leaving the app waits for updates still on their way.
     A reminder deleted or forgotten while its capture was still being filed
     isn't scheduled.
   - **What shows:** the notification text is the reminder's title. iOS's Show
@@ -549,7 +552,8 @@ and control, and `phonememory://capture?mode=later`.
   subtask reopens its parents.
 - **Re-filing.** Only tasks show subtasks, so re-filing a task as a note, a
   Later item or a reminder moves its subtasks into its list (or the Inbox) as
-  tasks of their own. Re-filing a task to another list takes its subtasks along.
+  tasks of their own, and a subtask re-filed that way leaves its parent and
+  shows on its own. Re-filing a task to another list takes its subtasks along.
 - **Storage.** One AES-GCM file, `organizer.enc`, under Complete Protection
   (class A), with its own key in a `WhenUnlockedThisDeviceOnly` Keychain item.
   Edits are saved 0.6 seconds after the last change and when the app leaves the

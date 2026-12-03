@@ -61,7 +61,7 @@ final class CaptureFilerTests: XCTestCase {
         XCTAssertEqual(filed.first?.status, .organized)
         let items = app.store.items(forCapture: try XCTUnwrap(filed.first).id)
         XCTAssertEqual(items.map(\.kind), [.reminder])
-        let reminderId = ReminderScheduler.identifierPrefix + (items.first?.id.uuidString ?? "")
+        let reminderId = ReminderSync.identifierPrefix + (items.first?.id.uuidString ?? "")
         XCTAssertEqual(h.center.added, [reminderId])
         XCTAssertTrue(app.queue.all().isEmpty)
         XCTAssertEqual(app.filer.pendingCount, 0)
@@ -157,7 +157,7 @@ final class CaptureFilerTests: XCTestCase {
         XCTAssertEqual(items.map(\.kind), [.reminder])
         XCTAssertEqual(items.first?.evidence?.revision, latest.revision, "cites the latest words")
         XCTAssertTrue(items.first?.title.contains(latestWord) == true, items.first?.title ?? "")
-        XCTAssertEqual(h.center.added, items.map { ReminderScheduler.identifierPrefix + $0.id.uuidString })
+        XCTAssertEqual(h.center.added, items.map { ReminderSync.identifierPrefix + $0.id.uuidString })
         XCTAssertTrue(app.queue.all().isEmpty)
 
         // "Organize with rules" on its card doesn't replace items from words that keep changing.
@@ -226,7 +226,7 @@ final class CaptureFilerTests: XCTestCase {
 
 /// Records what would be scheduled instead of asking iOS. Alerts are allowed.
 @MainActor
-private final class FakeNotificationCenter: ReminderNotificationCenter {
+private final class FakeNotificationCenter: ReminderRequestCenter {
     private(set) var added: [String] = []
     private(set) var authorizationRequests = 0
     private var pending: [String: UNNotificationRequest] = [:]
