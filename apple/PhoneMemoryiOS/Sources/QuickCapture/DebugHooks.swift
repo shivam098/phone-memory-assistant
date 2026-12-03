@@ -285,8 +285,12 @@ final class DebugReplayTranscriber: LiveOnDeviceSpeechTranscriber, @unchecked Se
     }
 
     func finish() async throws -> String {
-        onPartial(transcript)
-        return transcript
+        // Stopped before the end of the file: only the words heard so far, as a recognizer would return.
+        let text: String = lock.withLock {
+            heardSeconds - 0.5 >= audioSeconds - 0.05 ? transcript : words.prefix(revealed).joined(separator: " ")
+        }
+        onPartial(text)
+        return text
     }
 
     func cancel() {}

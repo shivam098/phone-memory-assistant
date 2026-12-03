@@ -50,7 +50,7 @@ final class CaptureLiveActivityController {
             lastError = nil
         } catch {
             activity = nil
-            lastError = error.localizedDescription
+            lastError = "Phone Memory couldn't show its Live Activity (\(error.localizedDescription))."
         }
     }
 

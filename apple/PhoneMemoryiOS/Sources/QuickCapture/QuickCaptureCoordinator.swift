@@ -108,7 +108,13 @@ final class QuickCaptureCoordinator: ObservableObject {
     // MARK: - Start
 
     /// Starts listening. `canPrompt` is true only when the app is on screen, so permission prompts can show.
-    func start(mode: QuickCaptureMode, trigger: String, canPrompt: Bool) async -> CaptureStartResult {
+    /// `requiresLiveActivity` is true for App Intents, which may only record while the Live Activity shows.
+    func start(
+        mode: QuickCaptureMode,
+        trigger: String,
+        canPrompt: Bool,
+        requiresLiveActivity: Bool = false
+    ) async -> CaptureStartResult {
         guard phase == .idle else { return .alreadyRunning }
         guard filer.workspace != nil else {
             return fail("Phone Memory's vault couldn't be opened, so a capture can't be saved.")
@@ -156,10 +162,20 @@ final class QuickCaptureCoordinator: ObservableObject {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
 
+        // The Live Activity comes before any audio: iOS stops an audio-recording intent that records
+        // without one (the iOS 26.5 Simulator terminates the app), so an intent records only with it.
+        let now = Date()
+        liveActivity.start(mode: mode == .laterStack ? mode.label : "Phone Memory", startedAt: now)
+        if requiresLiveActivity, !liveActivity.isRunning {
+            let why = liveActivity.lastError ?? "Phone Memory couldn't show its Live Activity."
+            return fail("\(why) iOS needs the Live Activity to listen from the Action button, a control or Siri. Open Phone Memory and tap the microphone instead.")
+        }
+
         let usesMicrophone = Self.debugAudioURL() == nil
         do {
             try activateSession()
         } catch where usesMicrophone {
+            liveActivity.endAllImmediately()
             return fail("Couldn't start the microphone: \(error.localizedDescription)")
         } catch {
             // DEBUG file input doesn't need the session.
@@ -176,10 +192,10 @@ final class QuickCaptureCoordinator: ObservableObject {
             )
         } catch {
             deactivateSession()
+            liveActivity.endAllImmediately()
             return fail("Couldn't start listening: \(error.localizedDescription)")
         }
 
-        let now = Date()
         self.relay = relay
         audioSource = source
         startedAt = now
@@ -191,8 +207,6 @@ final class QuickCaptureCoordinator: ObservableObject {
         lastCheckpointText = ""
         filer.beginCapture(sourceId: captureSourceId)
         phase = .listening
-
-        liveActivity.start(mode: mode == .laterStack ? mode.label : "Phone Memory", startedAt: now)
         onStateChange?()
         filer.runner.prewarm(preference: settings.organizer, language: language, listNames: filer.store.lists.map(\.title))
         startTicker()

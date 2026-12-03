@@ -13,9 +13,13 @@ enum CaptureTriggerLabel {
 // These intents are compiled into the app and the widget extension. Audio-recording and
 // Live Activity intents always run in the app's process, so the extension's copies only
 // describe the action; their bodies are compiled out there.
+//
+// The capture intents are also `LiveActivityIntent`s: iOS only lets an app in the background (or
+// behind the Lock Screen) start a Live Activity from one, and it stops an `AudioRecordingIntent`
+// that records without a Live Activity.
 
 /// "Capture a thought": starts listening at once; running it again stops and organizes.
-struct CaptureThoughtIntent: AudioRecordingIntent {
+struct CaptureThoughtIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Capture a thought"
     static let description = IntentDescription(
         "Starts listening right away. Speak, then run it again or tap Stop. Phone Memory transcribes on this iPhone and files what you said as tasks, notes, reminders or Later items.",
@@ -37,7 +41,7 @@ struct CaptureThoughtIntent: AudioRecordingIntent {
 }
 
 /// "Add to my Later stack": same gesture, but everything said is filed in the Later stack.
-struct AddToLaterStackIntent: AudioRecordingIntent {
+struct AddToLaterStackIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Add to my Later stack"
     static let description = IntentDescription(
         "Starts listening right away and files what you say in your Later stack, to look at later.",
@@ -60,7 +64,7 @@ struct AddToLaterStackIntent: AudioRecordingIntent {
 
 /// Behind the Control Center / Lock Screen / Action button control and the widget buttons.
 /// Pressing it again while listening stops the capture.
-struct ToggleCaptureIntent: AudioRecordingIntent {
+struct ToggleCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Capture thought"
     static let description = IntentDescription("Starts or stops capturing a spoken thought.")
     static let isDiscoverable = false

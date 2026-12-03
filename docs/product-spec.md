@@ -503,10 +503,17 @@ unlock or a notification.
 | **Live Activity** | Lock Screen and Dynamic Island while capturing, with **Stop**. Afterwards it shows what was heard and where it went, for 60 seconds. |
 | **Links** | `phonememory://capture`, `phonememory://capture?mode=later`, `phonememory://later`, `phonememory://item/<id>`. |
 
-- The capture shortcuts and controls run an `AudioRecordingIntent`. On iOS 26,
-  they listen without opening the app (`.background`) and bring it forward only
-  when iOS requires it, for example for the first microphone prompt. On iOS
-  18–25, they ask the user to open the app.
+- The capture shortcuts and controls run an `AudioRecordingIntent` that is also
+  a `LiveActivityIntent`. On iOS 26, they listen without opening the app
+  (`.background`) and bring it forward only when iOS requires it, for example
+  for the first microphone prompt; on iOS 18 they ask the user to open the app
+  for that instead.
+- iOS lets an app in the background or behind the Lock Screen start a Live
+  Activity only from a `LiveActivityIntent`, and it ends an
+  `AudioRecordingIntent` that records without a Live Activity. So the Live
+  Activity starts before the microphone. If Live Activities are off for Phone
+  Memory, these intents don't record; they say so and point to the microphone
+  in the app, which still works.
 - One capture runs at a time. A press while the previous thought is still being
   organized starts nothing and says "Still filing your last thought. Press
   again in a moment."; the in-app button shows a spinner instead.
@@ -562,7 +569,10 @@ scheduled then.
 - **Tests.** Unit tests in `apple/MemoryCore` cover the rules organizer, date
   parsing, the verifier, the store and locked staging. A UI test tour drives
   every screen, the widget and control galleries, Spotlight, a simulated locked
-  capture and a kill before unlock.
+  capture and a kill before unlock. It also presses the **Capture thought**
+  control in Control Center over the Lock Screen, with the lock simulated, and
+  stops one capture with the control and one with the Live Activity's
+  **Stop**.
 - **Speech input.** The Simulator can't run Apple's on-device speech models,
   so a DEBUG-only launch argument replays transcripts produced on the Mac host
   by the same recognizer code.
@@ -573,7 +583,8 @@ scheduled then.
 
 **Physical iPhone only:**
 
-- the Action button, the Lock Screen control on a locked iPhone and background
+- the Action button, and the Lock Screen control on a really locked iPhone
+  (Data Protection on, Face ID not yet passed) through a background
   `AudioRecordingIntent`;
 - haptics and the Dynamic Island;
 - notification delivery while locked;

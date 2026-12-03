@@ -32,11 +32,11 @@ enum CaptureIntentRunner {
         }
         let mode: QuickCaptureMode = laterStack ? .laterStack : .organize
         let onScreen = UIApplication.shared.applicationState == .active
-        var result = await capture.start(mode: mode, trigger: trigger, canPrompt: onScreen)
+        var result = await capture.start(mode: mode, trigger: trigger, canPrompt: onScreen, requiresLiveActivity: true)
         if case .needsForeground(let why) = result {
             if #available(iOS 26.0, *) {
                 try await intent.continueInForeground(IntentDialog("\(why)"), alwaysConfirm: false)
-                result = await capture.start(mode: mode, trigger: trigger, canPrompt: true)
+                result = await capture.start(mode: mode, trigger: trigger, canPrompt: true, requiresLiveActivity: true)
             } else {
                 AppServices.shared.router.tab = .speak
                 throw CaptureIntentError(message: "\(why) Open Phone Memory once and tap the microphone to allow it.")

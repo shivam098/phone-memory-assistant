@@ -163,6 +163,10 @@ it plus `Offline`.
    - **Siri, Spotlight or Shortcuts:** "Capture a thought in Phone Memory", "Add
      this to my stack in Phone Memory", "What's in my Later stack in Phone
      Memory".
+
+   The Action button, controls and Siri listen only while Phone Memory's Live
+   Activity shows, so keep Live Activities on for it (Settings › Phone Memory).
+   With them off, tap the microphone in the app instead.
 5. **Locked iPhone.** A capture from the Action button or a Lock Screen control
    is organized at once, and its reminders are scheduled at once. The Live
    Activity shows what was heard and where it went. The items move into your

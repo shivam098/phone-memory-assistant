@@ -234,10 +234,7 @@ final class ScreenshotTourTests: XCTestCase {
         XCUIDevice.shared.press(.home)
         sleep(2)
         closeControlCenter(springboard)
-        let start = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.005))
-        let end = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.6))
-        start.press(forDuration: 0.1, thenDragTo: end)
-        sleep(2)
+        openControlCenter(springboard)
         snap("30-control-center")
         let plus = springboard.buttons["Add Controls"].firstMatch
         XCTAssertTrue(plus.waitForExistence(timeout: 5), "No 'Add Controls' button in Control Center")
@@ -474,7 +471,121 @@ final class ScreenshotTourTests: XCTestCase {
         snap("91-organized-with-rules")
     }
 
+    /// The main path as far as the Simulator can go: on the Lock Screen, the "Capture thought" control (the
+    /// one the Action button runs) starts listening with the app in the background, and a second press
+    /// stops it. A second capture is stopped from the Live Activity. The Lock Screen says what was filed;
+    /// the items move into the lists after unlock. Run after `test03` with PM_AUDIO_FILES=<long wav>|<long wav>.
+    func test10_ControlCaptureOnLockScreen() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        var app = makeApp(simulateLock: true)
+        launchSettled(app)
+        XCTAssertTrue(app.buttons["captureButton"].waitForExistence(timeout: 20))
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+
+        // First capture: press the control, then press it again to stop.
+        openControlCenter(springboard)
+        let control = captureControl(springboard)
+        guard control.waitForExistence(timeout: 5) else {
+            saveHierarchy(springboard, "100-control-not-found")
+            XCTFail("No 'Capture thought' control in Control Center (run test03 first)")
+            return
+        }
+        snap("100-lock-screen-control-center")
+        control.tap()
+        sleep(2)
+        closeControlCenterOnLockScreen(springboard)
+        let stop = springboard.buttons["Stop and organize"].firstMatch
+        XCTAssertTrue(stop.waitForExistence(timeout: 10), "The control didn't start a capture with a Live Activity")
+        snap("101-lock-screen-control-listening")
+        openControlCenter(springboard)
+        let stopControl = springboard.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Stop & organize'")).firstMatch
+        XCTAssertTrue(stopControl.waitForExistence(timeout: 5), "The control doesn't show 'Stop & organize' while listening")
+        snap("102-lock-screen-control-stop")
+        stopControl.tap()
+        sleep(2)
+        closeControlCenterOnLockScreen(springboard)
+        let filed = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'when you unlock'"))
+        XCTAssertTrue(waitForCount(filed, atLeast: 1, timeout: 60), "The Lock Screen didn't confirm the first capture")
+        sleep(1)
+        snap("103-lock-screen-filed-after-control-stop")
+        saveHierarchy(springboard, "103-lock-screen-filed-after-control-stop")
+
+        // Second capture: press the control, then tap Stop in the Live Activity.
+        openControlCenter(springboard)
+        captureControl(springboard).tap()
+        sleep(8)
+        closeControlCenterOnLockScreen(springboard)
+        XCTAssertTrue(stop.waitForExistence(timeout: 10), "No Stop button in the Live Activity")
+        snap("104-lock-screen-live-activity-stop")
+        stop.tap()
+        let stopGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: stop)
+        XCTAssertEqual(XCTWaiter().wait(for: [stopGone], timeout: 30), .completed, "Stop in the Live Activity didn't stop listening")
+        sleep(4)
+        snap("105-lock-screen-filed-after-live-activity-stop")
+
+        unlock()
+        app.terminate()
+        app = makeApp()
+        app.launch()
+        let mark = app.descendants(matching: .any)["organizedWhileLocked"].firstMatch
+        XCTAssertTrue(mark.waitForExistence(timeout: 30), "The control captures weren't filed after unlock")
+        sleep(1)
+        snap("106-control-capture-filed-after-unlock")
+        // The newest card is first; what was said, and how the capture started, are under "You said".
+        let transcriptToggle = app.buttons["You said"].firstMatch
+        if transcriptToggle.exists {
+            transcriptToggle.tap()
+            sleep(1)
+        }
+        let trigger = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Control or widget'")).firstMatch
+        if !trigger.exists {
+            app.swipeUp()
+            sleep(1)
+        }
+        XCTAssertTrue(trigger.waitForExistence(timeout: 5), "The capture isn't marked as started from the control")
+        snap("107-control-capture-transcript")
+    }
+
     // MARK: - Helpers
+
+    private func openControlCenter(_ springboard: XCUIApplication) {
+        let start = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.005))
+        let end = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.6))
+        start.press(forDuration: 0.1, thenDragTo: end)
+        sleep(2)
+    }
+
+    private func captureControl(_ springboard: XCUIApplication) -> XCUIElement {
+        let predicate = NSPredicate(
+            format: "identifier == %@ OR label BEGINSWITH %@",
+            "dev.phonememory.ios.control.capture", "Capture thought"
+        )
+        return springboard.buttons.matching(predicate).firstMatch
+    }
+
+    private func closeControlCenterOnLockScreen(_ springboard: XCUIApplication) {
+        let from = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.995))
+        let to = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        from.press(forDuration: 0.05, thenDragTo: to)
+        sleep(2)
+    }
+
+    /// Writes the accessibility tree next to the screenshots, to diagnose a missing element.
+    private func saveHierarchy(_ app: XCUIApplication, _ name: String) {
+        let text = app.debugDescription
+        let attachment = XCTAttachment(string: text)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let dir = env["PM_SCREENSHOT_DIR"], !dir.isEmpty {
+            try? text.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).txt"), atomically: true, encoding: .utf8)
+        }
+    }
 
     /// Leaves the controls gallery and Control Center edit mode, then closes Control Center.
     private func closeControlCenter(_ springboard: XCUIApplication) {
