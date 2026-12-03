@@ -162,11 +162,15 @@ enum DebugHooks {
         emit(payload)
     }
 
-    /// Pending captures, sealed results, scheduled reminder notifications and the Live Activity's
-    /// last state, so a test can check that nothing waits for unlock that shouldn't.
+    /// Pending captures, sealed results, scheduled and delivered reminder notifications (with their
+    /// interruption level and the app's Time Sensitive setting) and the Live Activity's last state, so a
+    /// test can check that nothing waits for unlock that shouldn't.
     static func dumpCaptureState(filer: CaptureFiler, liveActivity: CaptureLiveActivityController) async {
         guard dumpEnabled else { return }
-        let requests = await UNUserNotificationCenter.current().pendingNotificationRequests()
+        let center = UNUserNotificationCenter.current()
+        let requests = await center.pendingNotificationRequests()
+        let delivered = await center.deliveredNotifications()
+        let settings = await center.notificationSettings()
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = .current
         let notifications: [[String: Any]] = requests.map { request in
@@ -174,7 +178,16 @@ enum DebugHooks {
             return [
                 "id": request.identifier,
                 "body": request.content.body,
-                "at": date.map { formatter.string(from: $0) } ?? ""
+                "at": date.map { formatter.string(from: $0) } ?? "",
+                "level": name(of: request.content.interruptionLevel)
+            ]
+        }
+        let deliveredNotifications: [[String: Any]] = delivered.map { notification in
+            [
+                "id": notification.request.identifier,
+                "body": notification.request.content.body,
+                "at": formatter.string(from: notification.date),
+                "level": name(of: notification.request.content.interruptionLevel)
             ]
         }
         let pending: [[String: Any]] = filer.pending.all().map { entry in
@@ -206,9 +219,30 @@ enum DebugHooks {
             "pending": pending,
             "sealedResults": filer.lockedStage.sourceIds().map(\.uuidString),
             "notifications": notifications,
+            "deliveredNotifications": deliveredNotifications,
+            "timeSensitiveSetting": name(of: settings.timeSensitiveSetting),
             "liveActivity": activity,
             "liveActivityError": liveActivity.lastError ?? ""
         ])
+    }
+
+    private static func name(of level: UNNotificationInterruptionLevel) -> String {
+        switch level {
+        case .passive: return "passive"
+        case .active: return "active"
+        case .timeSensitive: return "timeSensitive"
+        case .critical: return "critical"
+        @unknown default: return "unknown(\(level.rawValue))"
+        }
+    }
+
+    private static func name(of setting: UNNotificationSetting) -> String {
+        switch setting {
+        case .notSupported: return "notSupported"
+        case .disabled: return "disabled"
+        case .enabled: return "enabled"
+        @unknown default: return "unknown(\(setting.rawValue))"
+        }
     }
 
     static func dumpStore(_ store: OrganizerStore, workspace: MemoryWorkspaceModel?) {

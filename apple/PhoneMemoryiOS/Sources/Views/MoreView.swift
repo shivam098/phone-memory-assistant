@@ -61,6 +61,7 @@ struct CaptureSettingsView: View {
     @ObservedObject var reminders: ReminderScheduler
     @ObservedObject var speechModel: SpeechModelSetup
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Form {
@@ -143,6 +144,14 @@ struct CaptureSettingsView: View {
                 switch reminders.authorization {
                 case .authorized, .provisional, .ephemeral:
                     Label("Notifications are on for reminders.", systemImage: "bell.badge")
+                    switch reminders.timeSensitive {
+                    case .enabled:
+                        Label("Reminders are Time Sensitive, so they can come through a Focus.", systemImage: "clock.badge.exclamationmark")
+                    case .disabled:
+                        Label("Time Sensitive is off in Settings, so reminders arrive like other notifications.", systemImage: "clock")
+                    default:
+                        EmptyView()
+                    }
                 case .denied:
                     Label("Notifications are off, so reminders can't alert you.", systemImage: "bell.slash")
                     Button("Open Settings") {
@@ -165,6 +174,12 @@ struct CaptureSettingsView: View {
         }
         .task {
             await reminders.refreshAuthorization()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Back from Settings, where notifications or Time Sensitive may have been switched.
+            if phase == .active {
+                Task { await reminders.refreshAuthorization() }
+            }
         }
     }
 }

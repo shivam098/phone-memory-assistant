@@ -509,7 +509,19 @@ and control, and `phonememory://capture?mode=later`.
     after one captured from the Lock Screen, a control or Siri; until then the
     Live Activity says "Open Phone Memory once to allow reminder alerts". When
     notifications are off, the card says so.
-  - **Entitlements:** none for time-sensitive or push notifications.
+  - **Time Sensitive.** The user asked for each reminder at its time, so its
+    notification is Time Sensitive: iOS delivers it at once rather than in the
+    scheduled summary, also during a Focus that allows Time Sensitive
+    notifications (the default), and keeps it on the Lock Screen for an hour.
+    No other notification is Time Sensitive. When Time Sensitive is off for
+    Phone Memory (Settings › Apps › Phone Memory › Notifications), iOS delivers
+    reminders like other notifications. The app schedules them the same way
+    either way, and Capture settings says which applies. Reminders still
+    pending from an earlier build are replaced the next time the app
+    reconciles them.
+  - **Entitlements:** Time Sensitive notifications
+    (`com.apple.developer.usernotifications.time-sensitive`) on the app only;
+    none for push.
 
 ### Organized store
 
@@ -564,8 +576,11 @@ unlock or a notification.
   again in a moment."; the in-app button shows a spinner instead.
 - The widget extension reads only a content-free snapshot (counts and capture
   state) from the App Group `group.dev.phonememory.ios`.
-- **Signing.** The app works with a free Personal Team. Its only entitlement is
-  the App Group, and there is exactly one extension (`PhoneMemoryWidgets`).
+- **Signing.** The app needs a paid Apple Developer Program team, because a
+  free Personal Team can't sign Time Sensitive notifications. The app's
+  entitlements are the App Group and Time Sensitive notifications; the widget
+  extension has only the App Group. There is exactly one extension
+  (`PhoneMemoryWidgets`).
 
 ### Locked capture
 
@@ -626,7 +641,10 @@ scheduled then.
   **Stop**. It checks that allowing the microphone doesn't start listening,
   and, through DEBUG-only launch arguments, that a microphone change stops and
   files a capture and that a speech engine starting too late can't stop the
-  next capture.
+  next capture. A reminder that comes due on the Simulator's Lock Screen is
+  shown as Time Sensitive; after Time Sensitive is switched off for Phone
+  Memory in Settings, Capture settings says so and the next reminder is shown
+  as an ordinary notification.
 - **Speech input.** The Simulator can't run Apple's on-device speech models,
   so a DEBUG-only launch argument replays transcripts produced on the Mac host
   by the same recognizer code.
@@ -643,11 +661,12 @@ scheduled then.
 - the real microphone and speech-recognition prompts, and a real microphone
   change (a wired or Bluetooth headset) during a capture;
 - haptics and the Dynamic Island;
-- notification delivery while locked;
+- notification delivery while locked, and Time Sensitive reminders coming
+  through a Focus and the scheduled summary;
 - real Data Protection classes;
 - Apple Intelligence on iOS 27 for English (India);
 - `SpeechTranscriber` model downloads;
-- free-team signing of the App Group.
+- paid-team signing of the App Group and Time Sensitive entitlements.
 
 ## Pluggable intelligence providers
 

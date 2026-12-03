@@ -76,6 +76,9 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.dev.phonememory.ios
+        # Reminders the user asked for are Time Sensitive. Signing it needs a paid Apple Developer
+        # Program team (none is set here); the widget extension doesn't get it.
+        com.apple.developer.usernotifications.time-sensitive: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.ios

@@ -99,12 +99,16 @@ Follow [the delivery sequence](docs/product-spec.md#delivery-sequence) unless to
     and is sealed for unlock. It writes no plaintext to the app's files; only
     the Live Activity and a reminder's notification show its words.
   - The store never overwrites or reseeds a file it can't read.
-- **iOS signing (free Personal Team):**
-  - The only entitlement is the App Group `group.dev.phonememory.ios`.
+- **iOS signing (paid Apple Developer Program team):**
+  - The app's entitlements are the App Group `group.dev.phonememory.ios` and
+    Time Sensitive notifications
+    (`com.apple.developer.usernotifications.time-sensitive`), which a free
+    Personal Team can't sign. The widget extension has only the App Group.
+  - Only reminder notifications are Time Sensitive.
   - The only extension is `PhoneMemoryWidgets` (each extension costs an App
     ID).
-  - No Siri, push, iCloud, time-sensitive notification or network-extension
-    entitlements; App Intents need none.
+  - No Siri, push, iCloud or network-extension entitlements; App Intents need
+    none.
 
 ## Commands
 

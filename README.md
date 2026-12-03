@@ -140,10 +140,13 @@ Say what you're thinking; the iPhone organizes it
 the device, audio is never saved, and every result shows which organizer filed
 it plus `Offline`.
 
-1. Install `PhoneMemoryiOS` from Xcode with your own team. A free Personal Team
-   works: the only entitlement is the App Group `group.dev.phonememory.ios`,
-   and `PhoneMemoryWidgets` is the only extension. Open the app once while
-   unlocked; this creates the keys that locked capture needs.
+1. Install `PhoneMemoryiOS` from Xcode with your paid Apple Developer Program
+   team. A free Personal Team can't sign it: reminders are Time Sensitive, so
+   the app has the `com.apple.developer.usernotifications.time-sensitive`
+   entitlement as well as the App Group `group.dev.phonememory.ios`.
+   `PhoneMemoryWidgets` is the only extension and has only the App Group. Open
+   the app once while unlocked; this creates the keys that locked capture
+   needs.
 2. On **Speak**, tap the microphone and say, for example: "Remind me to call mom
    tomorrow at 6 pm. I need to buy milk, and add this to my stack: read the
    paper on Transformers." Tap again, or pause for 3 seconds, to stop. The first
@@ -151,10 +154,11 @@ it plus `Offline`.
    the microphone again to start (allowing never starts listening by itself).
    On iOS 26, Speak may first offer a one-time **Download speech model**.
 3. **Just captured** lists what was filed: a reminder "Call mom" tomorrow at
-   6:00 PM with a notification, a task "Buy milk" in the Inbox, and "Read the
-   paper on Transformers" in the Later stack. Tap an item to edit it (notes,
-   subtasks, due date, list), use its menu to re-file it, or **Undo** the
-   capture. **You said** shows the transcript, which is also in Notebook.
+   6:00 PM with a Time Sensitive notification, a task "Buy milk" in the Inbox,
+   and "Read the paper on Transformers" in the Later stack. Tap an item to edit
+   it (notes, subtasks, due date, list), use its menu to re-file it, or
+   **Undo** the capture. **You said** shows the transcript, which is also in
+   Notebook.
 4. Put it within reach:
    - **Action button:** Settings › Action Button › Controls › **Capture
      thought** (or **Add to Later stack**). Press to talk; press again to stop.
@@ -181,6 +185,10 @@ Settings (the sliders button on Speak, or More › Capture settings):
   uses Apple Intelligence where it supports the language, otherwise the rules,
   and says which.
 - **Haptics.**
+- **Reminder notifications:** whether they're on and Time Sensitive. Reminders
+  are always scheduled as Time Sensitive; to have them arrive like other
+  notifications, turn off Settings › Apps › Phone Memory › Notifications ›
+  **Time Sensitive Notifications**.
 
 **Organized** holds the lists (create, rename, delete; tasks with subtasks),
 the Later stack and reminders. Re-filing a task as a note, Later item or

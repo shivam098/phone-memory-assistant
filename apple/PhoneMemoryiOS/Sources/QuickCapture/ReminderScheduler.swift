@@ -25,11 +25,15 @@ enum ReminderScheduleOutcome: Equatable {
 /// Keeps local notifications in step with reminder items (spec: Items and reminders): one notification per open
 /// reminder with a time in the future. Nothing leaves the iPhone; the notification text is the
 /// reminder's title, and iOS's "Show Previews" setting decides whether it appears on the Lock Screen.
+/// The user asked for each reminder, so they are Time Sensitive; no other notification should be.
 @MainActor
 final class ReminderScheduler: ObservableObject {
     static let identifierPrefix = "pm.reminder."
     nonisolated static let itemIdKey = "pmItemId"
     private static let signatureKey = "pmSignature"
+    /// Leads the stored signature. A new version when the notification's content changes makes `reconcile`
+    /// replace reminders still pending from an earlier build; v2 made them Time Sensitive.
+    private static let contentVersion = "v2|"
 
     @Published private(set) var authorization: UNAuthorizationStatus = .notDetermined {
         didSet {
@@ -37,6 +41,9 @@ final class ReminderScheduler: ObservableObject {
         }
     }
     var onAuthorizationChange: @MainActor (UNAuthorizationStatus) -> Void = { _ in }
+    /// Phone Memory's "Time Sensitive Notifications" switch in Settings, as of the last refresh. Shown in
+    /// Capture settings only; reminders are scheduled the same way whatever it says.
+    @Published private(set) var timeSensitive: UNNotificationSetting = .notSupported
     private var reconcileTask: Task<Void, Never>?
     /// The notifications the last change asked for (item id → signature); the next change is applied
     /// against it at once. Nil until the first change after launch.
@@ -87,7 +94,9 @@ final class ReminderScheduler: ObservableObject {
     }
 
     func refreshAuthorization() async {
-        authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        authorization = settings.authorizationStatus
+        timeSensitive = settings.timeSensitiveSetting
     }
 
     /// Asks for permission (only from a visible screen, after the user has a reminder).
@@ -172,7 +181,11 @@ final class ReminderScheduler: ObservableObject {
         content.body = item.title
         content.sound = .default
         content.threadIdentifier = "pm.reminders"
-        content.userInfo = [itemIdKey: item.id.uuidString, signatureKey: signature]
+        // Breaks through a Focus and the scheduled summary. When Time Sensitive is off for Phone Memory in
+        // Settings, or the build lacks the entitlement, iOS delivers it as an ordinary notification, so
+        // nothing here depends on that setting.
+        content.interruptionLevel = .timeSensitive
+        content.userInfo = [itemIdKey: item.id.uuidString, signatureKey: contentVersion + signature]
         let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: at)
         return UNNotificationRequest(
             identifier: identifierPrefix + item.id.uuidString,
