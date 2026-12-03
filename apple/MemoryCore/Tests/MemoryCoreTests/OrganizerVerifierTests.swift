@@ -106,6 +106,20 @@ final class OrganizerVerifierTests: XCTestCase {
         XCTAssertNil(whenOnly.candidates.first?.dueDate)
     }
 
+    func testDaySaidOutsideTheQuoteIsKept() throws {
+        let text = "Remind me tomorrow to call mom at 6 pm and buy milk on Friday"
+        let out = verifier.verify([
+            ModelProposal(kind: .reminder, title: "Call mom", quote: "call mom at 6 pm"),
+            ModelProposal(kind: .task, title: "Buy milk", quote: "buy milk")
+        ], transcript: text)
+        XCTAssertEqual(out.candidates.map(\.title), ["Call mom", "Buy milk"])
+        let reminder = try XCTUnwrap(out.candidates.first)
+        XCTAssertEqual(slice(text, reminder), "call mom at 6 pm")
+        XCTAssertEqual(reminder.remindAt, OrganizerFixture.date(2025, 3, 13, 18))
+        // Another clause's day isn't borrowed.
+        XCTAssertEqual(out.candidates.last?.dueDate, OrganizerFixture.date(2025, 3, 14))
+    }
+
     func testSameTitleAtTwoTimesIsTwoReminders() {
         let text = "Remind me to take a pill tomorrow at 9 am and remind me to take a pill tomorrow at 9 pm"
         let out = verifier.verify([

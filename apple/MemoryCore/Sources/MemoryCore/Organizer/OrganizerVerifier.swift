@@ -269,7 +269,13 @@ public struct OrganizerVerifier: Sendable {
         // A repeat said around the quote ("every Monday at 9 am", quoted as "Monday at 9 am") isn't one date.
         let repeating = parser.repeatingTokens(tokens, in: scope)
         if let d = parser.parse(tokens: tokens, in: evidence) {
-            return repeating.isDisjoint(with: d.tokenIndices) ? d : nil
+            guard repeating.isDisjoint(with: d.tokenIndices) else { return nil }
+            // The quote may leave out part of the date ("Remind me tomorrow to call mom at 6 pm" quoted as
+            // "call mom at 6 pm"): the clause's reading wins when it includes every date word of the quote.
+            if let said = parser.parse(tokens: tokens, in: scope), Set(d.tokenIndices).isSubset(of: said.tokenIndices) {
+                return said
+            }
+            return d
         }
         // The quote may be narrower than what was said: also read the clause it sits in.
         if let d = parser.parse(tokens: tokens, in: scope) { return d }

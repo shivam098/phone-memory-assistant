@@ -456,12 +456,15 @@ and control, and `phonememory://capture?mode=later`.
     command over most of an item's words, the spoken command sets the item's
     kind (Later or Reminder), and the reason quotes what was heard.
   - **Dates and times** come only from `SpokenDateParser`, run on the cited
-    words and then the clause around them. A repeat said around the quote
-    ("every Monday at 9 am" quoted as "Monday at 9 am") keeps the item
-    undated. Notes never get dates.
+    words and then the clause around them. When the clause's reading includes
+    every date word of the quote, it wins, so a day said outside the quote
+    still counts ("Remind me tomorrow to call mom at 6 pm" quoted as "call mom
+    at 6 pm" is tomorrow at 6 pm). A repeat said around the quote ("every
+    Monday at 9 am" quoted as "Monday at 9 am") keeps the item undated. Notes
+    never get dates.
   - **Lists.** A list must already exist or be named in the transcript.
-  - **Duplicates.** A suggestion is merged into an earlier one only when both
-    quote the same words and have the same kind, title, list and time, so "take
+  - **Duplicates.** A suggestion is merged into an earlier one only when their
+    quotes overlap and they have the same kind, title, list and time, so "take
     a pill at 9 am" and "take a pill at 9 pm" stay two reminders.
 
 ### Items and reminders
