@@ -216,6 +216,32 @@ final class OrganizerStoreTests: XCTestCase {
         XCTAssertEqual(store.tasks(inList: work).map(\.id), [parent])
     }
 
+    func testASubtaskRefiledAsAReminderLeavesItsParent() throws {
+        let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
+        store.load()
+        let work = try XCTUnwrap(store.lists.first { $0.title == "Work" }?.id)
+        let parent = try XCTUnwrap(store.addItem(kind: .task, title: "Plan the offsite", listId: work))
+        let child = try XCTUnwrap(store.addSubtask(to: parent, title: "Book a venue"))
+        let grandchild = try XCTUnwrap(store.addSubtask(to: child, title: "Compare prices"))
+
+        XCTAssertTrue(store.refile(child, to: .reminder))
+        XCTAssertEqual(store.items(kind: .reminder).map(\.id), [child], "shown in Reminders")
+        XCTAssertNil(store.item(child)?.parentId)
+        XCTAssertTrue(store.children(of: parent).isEmpty)
+        XCTAssertEqual(Set(store.tasks(inList: work).map(\.id)), [parent, grandchild], "its subtask becomes a task")
+
+        store.undo()
+        XCTAssertEqual(store.children(of: parent).map(\.id), [child])
+        XCTAssertEqual(store.children(of: child).map(\.id), [grandchild])
+        XCTAssertTrue(store.items(kind: .reminder).isEmpty)
+
+        var saved = store.document
+        let i = try XCTUnwrap(saved.items.firstIndex { $0.id == child })
+        saved.items[i].kind = .reminder
+        let healed = OrganizerStore.repaired(saved, now: OrganizerFixture.now)
+        XCTAssertNil(healed.items.first { $0.id == child }?.parentId, "a file saved by the earlier build shows it again")
+    }
+
     func testCaptureCountsAsFiledOnlyOnceItIsOnDisk() throws {
         let dir = makeDirectory()
         let keys = InMemoryKeyMaterialStore()

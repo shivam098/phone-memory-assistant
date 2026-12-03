@@ -534,7 +534,8 @@ and control, and `phonememory://capture?mode=later`.
   subtask reopens its parents.
 - **Re-filing.** Only tasks show subtasks, so re-filing a task as a note, a
   Later item or a reminder moves its subtasks into its list (or the Inbox) as
-  tasks of their own. Re-filing a task to another list takes its subtasks along.
+  tasks of their own, and a subtask re-filed that way leaves its parent and
+  shows on its own. Re-filing a task to another list takes its subtasks along.
 - **Storage.** One AES-GCM file, `organizer.enc`, under Complete Protection
   (class A), with its own key in a `WhenUnlockedThisDeviceOnly` Keychain item.
   Edits are saved 0.6 seconds after the last change and when the app leaves the

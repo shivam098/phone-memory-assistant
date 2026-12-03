@@ -219,7 +219,8 @@ public final class OrganizerStore: ObservableObject {
             if d.items[i].kind == .task, d.items[i].listId.map({ !listIds.contains($0) }) ?? true {
                 d.items[i].listId = inbox
             }
-            if let p = d.items[i].parentId, !itemIds.contains(p) || p == d.items[i].id {
+            // Only tasks are subtasks; an earlier build left a refiled subtask under its parent, hidden.
+            if let p = d.items[i].parentId, !itemIds.contains(p) || p == d.items[i].id || d.items[i].kind != .task {
                 d.items[i].parentId = nil
             }
         }
@@ -573,7 +574,8 @@ public final class OrganizerStore: ObservableObject {
     }
 
     /// Changes what an item is (and, for tasks, its list). Subtasks follow their parent's list; only
-    /// tasks have subtasks, so when a task becomes something else its subtasks become tasks of their own.
+    /// tasks have subtasks, so when a task becomes something else its subtasks become tasks of their own,
+    /// and a subtask that becomes something else leaves its parent.
     @discardableResult
     public func refile(_ id: UUID, to kind: OrganizedItemKind, listId: UUID? = nil) -> Bool {
         let now = clock()
@@ -599,6 +601,7 @@ public final class OrganizerStore: ObservableObject {
                 item.dueHasTime = false
                 item.remindAt = nil
             }
+            if kind != .task { item.parentId = nil }
             item.userEdited = true
             item.updatedAt = now
             doc.items[i] = item
