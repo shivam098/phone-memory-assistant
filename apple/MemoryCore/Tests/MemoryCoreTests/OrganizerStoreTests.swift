@@ -224,6 +224,49 @@ final class OrganizerStoreTests: XCTestCase {
         XCTAssertTrue(store.document.items.isEmpty)
     }
 
+    func testCaptureOrganizedWhileLockedIsFiledAtUnlockWithTheSameIds() throws {
+        let text = "Remind me to call mom at 6. Add sunscreen and a hat to my packing list. Put batteries on grocery."
+        let source = spokenSource(text)
+        // While locked the organizer file is closed, so only the default list names are known.
+        let defaults = OrganizerDocument.seeded(now: OrganizerFixture.now).lists.map(\.title)
+        let output = RulesOrganizer(now: OrganizerFixture.now, calendar: OrganizerFixture.calendar)
+            .organize(text, listNames: defaults)
+        let prepared = OrganizerStore.prepareLockedCapture(record(for: source), output: output, source: source, now: OrganizerFixture.now)
+        XCTAssertTrue(prepared.record.organizedWhileLocked)
+        XCTAssertEqual(prepared.record.status, .organized)
+        XCTAssertEqual(prepared.record.itemIds, prepared.items.map(\.id))
+        XCTAssertNotNil(prepared.items.first?.remindAt, "the reminder time is known before unlock")
+
+        // It crosses the unlock as sealed bytes in the Class B stage.
+        let dir = makeDirectory()
+        let stage = LockedCaptureStage(organizerDirectory: dir)
+        try stage.write(sealed: JSONEncoder().encode(prepared), sourceId: source.id)
+        XCTAssertEqual(stage.sourceIds(), [source.id])
+        let decoded = try JSONDecoder().decode(LockedCaptureResult.self, from: XCTUnwrap(stage.sealed(sourceId: source.id)))
+        XCTAssertEqual(decoded, prepared)
+
+        let store = makeStore(dir, keys: InMemoryKeyMaterialStore())
+        store.load()
+        let stored = try XCTUnwrap(store.applyLockedCapture(decoded))
+        let items = store.items(forCapture: stored.id)
+        XCTAssertEqual(items.map(\.id), prepared.items.map(\.id), "reminders scheduled while locked keep their ids")
+        XCTAssertEqual(items.map(\.title), ["Call mom", "Sunscreen", "Hat", "Batteries"])
+        XCTAssertEqual(items[0].remindAt, prepared.items[0].remindAt)
+        XCTAssertNil(items[0].listId)
+        XCTAssertEqual(items[1].listId, store.lists.first { $0.title == "Packing" }?.id)
+        XCTAssertEqual(items[2].listId, items[1].listId)
+        XCTAssertEqual(items[3].listId, store.lists.first { $0.title == "Groceries" }?.id)
+        XCTAssertEqual(items[0].evidence?.resolve(in: source), "Remind me to call mom at 6")
+        XCTAssertTrue(store.capture(stored.id)?.organizedWhileLocked == true)
+
+        // Filing it again (the app was closed before the stage was cleared) changes nothing.
+        let before = store.document
+        XCTAssertEqual(store.applyLockedCapture(decoded)?.id, stored.id)
+        XCTAssertEqual(store.document, before)
+        stage.remove(sourceId: source.id)
+        XCTAssertTrue(stage.sourceIds().isEmpty)
+    }
+
     func testEmptyResultNeedsAttention() throws {
         let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
         store.load()
@@ -301,7 +344,7 @@ final class OrganizerStoreTests: XCTestCase {
     func testPendingQueueIsContentFree() throws {
         let dir = makeDirectory()
         let queue = PendingQuickCaptureQueue(directory: dir)
-        let pending = PendingQuickCapture(
+        var pending = PendingQuickCapture(
             sourceId: UUID(),
             createdAt: OrganizerFixture.now,
             durationMs: 1200,
@@ -311,6 +354,8 @@ final class OrganizerStoreTests: XCTestCase {
             trigger: "Action button"
         )
         try queue.append(pending)
+        pending.hasSealedResult = true
+        pending.reminderItemIds = [UUID()]
         try queue.append(pending)
         XCTAssertEqual(queue.all(), [pending])
         try queue.remove(sourceId: pending.sourceId)
@@ -348,5 +393,46 @@ final class QuickCaptureWorkspaceTests: XCTestCase {
 
         try ws.forgetSource(id: first.id)
         XCTAssertEqual(forgotten, [first.id])
+    }
+
+    func testSealedWhileLockedOpensOnlyAfterUnlock() throws {
+        let dir = OrganizerFixture.scratchDirectory("workspace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = InMemoryKeyMaterialStore()
+        let ws = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        keys.setDeviceLocked(true)
+        ws.handleVaultLockTransition(locked: true)
+        let plain = Data("remind me to call mom at 6".utf8)
+        let sealed = try ws.vault.sealForUnlock(plain)
+        XCTAssertNil(sealed.range(of: plain))
+        XCTAssertThrowsError(try ws.vault.openSealedAfterUnlock(sealed))
+        keys.setDeviceLocked(false)
+        XCTAssertEqual(try ws.vault.openSealedAfterUnlock(sealed), plain)
+    }
+
+    func testCheckpointSurvivesARelaunchAndTheFinishedCaptureReplacesIt() throws {
+        let dir = OrganizerFixture.scratchDirectory("workspace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = InMemoryKeyMaterialStore()
+        let ws = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        let started = Date()
+
+        // Finished normally: the final transcript wins over the checkpoint, even after a reload.
+        let id = UUID()
+        try ws.checkpointQuickCapture(Source.quickCapture(id: id, createdAt: started, text: "remind me to", producer: "t", durationMs: 900))
+        let final = Source.quickCapture(id: id, createdAt: started, text: "remind me to call mom at 6", producer: "t", durationMs: 2000)
+        XCTAssertEqual(try ws.saveQuickCapture(final), .saved)
+        ws.refreshAll()
+        XCTAssertEqual(ws.sources.first { $0.id == id }?.segments.first?.text, "remind me to call mom at 6")
+
+        // The app was closed while still listening on a locked iPhone: the checkpoint is merged at the next load.
+        keys.setDeviceLocked(true)
+        ws.handleVaultLockTransition(locked: true)
+        let other = UUID()
+        try ws.checkpointQuickCapture(Source.quickCapture(id: other, createdAt: started, text: "buy milk", producer: "t", durationMs: 900))
+        keys.setDeviceLocked(false)
+        let relaunched = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        XCTAssertEqual(relaunched.sources.first { $0.id == other }?.segments.first?.text, "buy milk")
+        XCTAssertEqual(relaunched.sources.filter { $0.id == id }.count, 1)
     }
 }

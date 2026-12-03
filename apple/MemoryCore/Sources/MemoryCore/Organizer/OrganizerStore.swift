@@ -810,29 +810,25 @@ public final class OrganizerStore: ObservableObject {
         now: Date,
         into doc: inout OrganizerDocument
     ) -> [UUID] {
+        let built = buildItems(output, captureId: captureId, source: source, now: now)
+        let items = resolveLists(built.items, listNames: built.listNames, into: &doc)
+        doc.items.append(contentsOf: items)
+        return items.map(\.id)
+    }
+
+    /// The items for an organizer's output, before any list exists for them (so this also works while
+    /// the iPhone is locked). Tasks carry the list they were said to go to in `listNames`.
+    static func buildItems(
+        _ output: OrganizerOutput,
+        captureId: UUID,
+        source: Source,
+        now: Date
+    ) -> (items: [OrganizedItem], listNames: [UUID: String]) {
         let segment = source.segments.first
         let segmentLength = segment?.text.unicodeScalars.count ?? 0
-        var ids: [UUID] = []
+        var items: [OrganizedItem] = []
+        var listNames: [UUID: String] = [:]
         for c in output.candidates {
-            var listId: UUID?
-            if c.kind == .task {
-                if let name = c.listName, !cleanName(name).isEmpty {
-                    if let existing = ListNameMatcher.match(name, in: doc.lists) {
-                        listId = existing.id
-                    } else {
-                        let created = TaskListInfo(
-                            title: cleanName(name),
-                            emoji: "📝",
-                            colorHex: listPalette[doc.lists.count % listPalette.count],
-                            createdAt: now
-                        )
-                        doc.lists.append(created)
-                        listId = created.id
-                    }
-                } else {
-                    listId = doc.inboxListId
-                }
-            }
             var evidence: EvidenceSpan?
             if let segment, c.evidenceRange.lowerBound >= 0, c.evidenceRange.upperBound <= segmentLength, !c.evidenceRange.isEmpty {
                 evidence = EvidenceSpan(
@@ -845,7 +841,7 @@ public final class OrganizerStore: ObservableObject {
             }
             let item = OrganizedItem(
                 kind: c.kind,
-                listId: listId,
+                listId: nil,
                 title: c.title,
                 notes: c.notes,
                 dueDate: c.dueDate,
@@ -857,10 +853,131 @@ public final class OrganizerStore: ObservableObject {
                 createdBy: output.engine,
                 reason: c.reason
             )
-            doc.items.append(item)
-            ids.append(item.id)
+            if c.kind == .task, let name = c.listName, !cleanName(name).isEmpty {
+                listNames[item.id] = name
+            }
+            items.append(item)
         }
-        return ids
+        return (items, listNames)
+    }
+
+    /// Puts each task in the list it was said to go to (matching an existing list, or creating it) or
+    /// in the Inbox.
+    static func resolveLists(_ items: [OrganizedItem], listNames: [UUID: String], into doc: inout OrganizerDocument) -> [OrganizedItem] {
+        items.map { original in
+            var item = original
+            guard item.kind == .task else {
+                item.listId = nil
+                return item
+            }
+            if let name = listNames[item.id], !cleanName(name).isEmpty {
+                if let existing = ListNameMatcher.match(name, in: doc.lists) {
+                    item.listId = existing.id
+                } else {
+                    let created = TaskListInfo(
+                        title: cleanName(name),
+                        emoji: "📝",
+                        colorHex: listPalette[doc.lists.count % listPalette.count],
+                        createdAt: item.createdAt
+                    )
+                    doc.lists.append(created)
+                    item.listId = created.id
+                }
+            } else {
+                item.listId = doc.inboxListId
+            }
+            return item
+        }
+    }
+
+    // MARK: - Captures organized while locked
+
+    /// Organizes a capture in memory while the organizer file is closed (iPhone locked). Nothing is
+    /// written; the result is sealed by the caller and filed with `applyLockedCapture` after unlock.
+    public static func prepareLockedCapture(
+        _ record: CaptureRecord,
+        output: OrganizerOutput,
+        source: Source,
+        now: Date
+    ) -> LockedCaptureResult {
+        let built = buildItems(output, captureId: record.id, source: source, now: now)
+        var r = record
+        r.organizer = output.engine
+        r.itemIds = built.items.map(\.id)
+        r.droppedSuggestions = output.dropped
+        r.organizedWhileLocked = true
+        r.organizedAfterUnlock = false
+        if r.itemIds.isEmpty {
+            r.status = .needsAttention
+            r.problem = r.problem ?? "Nothing to file was found in what you said. The transcript is saved."
+        } else {
+            r.status = .organized
+            r.problem = nil
+        }
+        return LockedCaptureResult(record: r, items: built.items, listNames: built.listNames, source: source)
+    }
+
+    /// Files a capture organized while locked, keeping its item ids (reminders scheduled while locked
+    /// stay matched). Filing the same capture twice changes nothing.
+    @discardableResult
+    public func applyLockedCapture(_ result: LockedCaptureResult) -> CaptureRecord? {
+        if let existing = document.captures.first(where: { $0.id == result.record.id || $0.sourceId == result.record.sourceId }) {
+            return existing
+        }
+        var stored: CaptureRecord?
+        let ok = mutate { doc in
+            let known = Set(doc.items.map(\.id))
+            let fresh = result.items.filter { !known.contains($0.id) }
+            let items = Self.resolveLists(fresh, listNames: result.listNames, into: &doc)
+            doc.items.append(contentsOf: items)
+            var r = result.record
+            r.itemIds = result.record.itemIds.filter { id in items.contains { $0.id == id } || known.contains(id) }
+            doc.captures.removeAll { $0.id == r.id }
+            doc.captures.insert(r, at: 0)
+            Self.trimHistory(&doc)
+            stored = r
+            return true
+        }
+        return ok ? stored : nil
+    }
+}
+
+/// Captures organized while the iPhone was locked, each sealed to the vault's public key (only the
+/// private key, available after unlock, opens them). Class B, like the vault's own sealed staging,
+/// so they can be written while locked and survive the app being closed before unlock.
+public struct LockedCaptureStage: Sendable {
+    public let directory: URL
+
+    public init(organizerDirectory: URL) {
+        directory = organizerDirectory.appendingPathComponent("sealed-while-locked", isDirectory: true)
+    }
+
+    private func fileURL(_ sourceId: UUID) -> URL {
+        directory.appendingPathComponent("\(sourceId.uuidString).sealed")
+    }
+
+    public func write(sealed: Data, sourceId: UUID) throws {
+        try ProtectedFileSystem.prepareDirectory(directory)
+        try ProtectedFileSystem.writeProtected(sealed, to: fileURL(sourceId), protection: .classBCompleteUnlessOpen)
+    }
+
+    public func sealed(sourceId: UUID) -> Data? {
+        try? Data(contentsOf: fileURL(sourceId))
+    }
+
+    public func contains(sourceId: UUID) -> Bool {
+        FileManager.default.fileExists(atPath: fileURL(sourceId).path)
+    }
+
+    public func remove(sourceId: UUID) {
+        try? FileManager.default.removeItem(at: fileURL(sourceId))
+    }
+
+    /// Ids of every staged capture, including any whose pending entry was lost.
+    public func sourceIds() -> [UUID] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "sealed" }
+            .compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) }
     }
 }
 

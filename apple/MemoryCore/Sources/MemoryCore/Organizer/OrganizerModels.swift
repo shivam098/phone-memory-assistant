@@ -229,6 +229,8 @@ public struct CaptureRecord: Codable, Equatable, Identifiable, Sendable {
     public var droppedSuggestions: [String]
     public var reviewed: Bool
     public var organizedAfterUnlock: Bool
+    /// Organized the moment it was said, on a locked iPhone; filed into your lists at the next unlock.
+    public var organizedWhileLocked: Bool
 
     public init(
         id: UUID = UUID(),
@@ -247,7 +249,8 @@ public struct CaptureRecord: Codable, Equatable, Identifiable, Sendable {
         problem: String? = nil,
         droppedSuggestions: [String] = [],
         reviewed: Bool = false,
-        organizedAfterUnlock: Bool = false
+        organizedAfterUnlock: Bool = false,
+        organizedWhileLocked: Bool = false
     ) {
         self.id = id
         self.sourceId = sourceId
@@ -266,11 +269,13 @@ public struct CaptureRecord: Codable, Equatable, Identifiable, Sendable {
         self.droppedSuggestions = droppedSuggestions
         self.reviewed = reviewed
         self.organizedAfterUnlock = organizedAfterUnlock
+        self.organizedWhileLocked = organizedWhileLocked
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, sourceId, createdAt, durationMs, localeIdentifier, speechEngine, mode, trigger, organizer
         case organizerReason, egressBadge, itemIds, status, problem, droppedSuggestions, reviewed, organizedAfterUnlock
+        case organizedWhileLocked
     }
 
     public init(from decoder: Decoder) throws {
@@ -292,6 +297,7 @@ public struct CaptureRecord: Codable, Equatable, Identifiable, Sendable {
         droppedSuggestions = try c.decodeIfPresent([String].self, forKey: .droppedSuggestions) ?? []
         reviewed = try c.decodeIfPresent(Bool.self, forKey: .reviewed) ?? false
         organizedAfterUnlock = try c.decodeIfPresent(Bool.self, forKey: .organizedAfterUnlock) ?? false
+        organizedWhileLocked = try c.decodeIfPresent(Bool.self, forKey: .organizedWhileLocked) ?? false
     }
 }
 
@@ -383,8 +389,9 @@ public struct OrganizerOutput: Equatable, Sendable {
     }
 }
 
-/// Content-free bookkeeping for a capture whose transcript was sealed while the iPhone was locked
-/// (or while the organizer store could not be opened). It is organized after unlock.
+/// Content-free bookkeeping for a capture that isn't in the organizer yet: one still being spoken
+/// (its transcript is checkpointed), one sealed while the iPhone was locked, or one the organizer
+/// store couldn't take. It is filed after unlock (spec §17.2).
 public struct PendingQuickCapture: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID { sourceId }
     public var sourceId: UUID
@@ -394,6 +401,10 @@ public struct PendingQuickCapture: Codable, Equatable, Identifiable, Sendable {
     public var speechEngine: String
     public var mode: QuickCaptureMode
     public var trigger: String
+    /// Already organized while locked: a `LockedCaptureResult` sealed to the vault waits in `LockedCaptureStage`.
+    public var hasSealedResult: Bool
+    /// Reminder notifications scheduled while locked (ids only), kept until the items are filed.
+    public var reminderItemIds: [UUID]
 
     public init(
         sourceId: UUID,
@@ -402,7 +413,9 @@ public struct PendingQuickCapture: Codable, Equatable, Identifiable, Sendable {
         localeIdentifier: String,
         speechEngine: String,
         mode: QuickCaptureMode,
-        trigger: String
+        trigger: String,
+        hasSealedResult: Bool = false,
+        reminderItemIds: [UUID] = []
     ) {
         self.sourceId = sourceId
         self.createdAt = createdAt
@@ -411,6 +424,49 @@ public struct PendingQuickCapture: Codable, Equatable, Identifiable, Sendable {
         self.speechEngine = speechEngine
         self.mode = mode
         self.trigger = trigger
+        self.hasSealedResult = hasSealedResult
+        self.reminderItemIds = reminderItemIds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sourceId, createdAt, durationMs, localeIdentifier, speechEngine, mode, trigger, hasSealedResult, reminderItemIds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sourceId = try c.decode(UUID.self, forKey: .sourceId)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        durationMs = try c.decodeIfPresent(Int64.self, forKey: .durationMs) ?? 0
+        localeIdentifier = try c.decodeIfPresent(String.self, forKey: .localeIdentifier) ?? ""
+        speechEngine = try c.decodeIfPresent(String.self, forKey: .speechEngine) ?? ""
+        mode = try c.decodeIfPresent(QuickCaptureMode.self, forKey: .mode) ?? .organize
+        trigger = try c.decodeIfPresent(String.self, forKey: .trigger) ?? ""
+        hasSealedResult = try c.decodeIfPresent(Bool.self, forKey: .hasSealedResult) ?? false
+        reminderItemIds = try c.decodeIfPresent([UUID].self, forKey: .reminderItemIds) ?? []
+    }
+}
+
+/// A capture organized in memory while the iPhone was locked (spec §17.2). It is sealed to the vault's
+/// public key straight away and filed, with the same item ids, at the next unlock.
+public struct LockedCaptureResult: Codable, Equatable, Sendable {
+    public static let currentVersion = 1
+
+    public var version: Int
+    public var record: CaptureRecord
+    /// The items exactly as shown on the Lock Screen. Tasks have no list yet (see `listNames`).
+    public var items: [OrganizedItem]
+    /// The list each task was said to go to, keyed by item id; matched or created when filed.
+    /// Tasks without an entry go to the Inbox.
+    public var listNames: [UUID: String]
+    /// The transcript, so filing never depends on the vault having merged its own sealed copy.
+    public var source: Source
+
+    public init(record: CaptureRecord, items: [OrganizedItem], listNames: [UUID: String], source: Source) {
+        version = Self.currentVersion
+        self.record = record
+        self.items = items
+        self.listNames = listNames
+        self.source = source
     }
 }
 

@@ -351,15 +351,38 @@ public final class EncryptedVault: @unchecked Sendable {
     }
 
     /// Seals a Source generated while locked (Class B staging) using only the vault's P-256 public key.
+    /// Staging the same source again replaces its earlier sealed copy.
     public func stageSourceWhileLocked(_ source: Source) throws {
+        let sealed = try sealForUnlock(try JSONEncoder().encode(source))
+        try ProtectedFileSystem.writeProtected(sealed, to: stagedFile(for: source), protection: .classBCompleteUnlessOpen)
+    }
+
+    /// Drops the sealed staged copy of a source that has since been saved directly (so the older copy
+    /// can't replace it at the next merge).
+    public func discardStagedCopy(of source: Source) {
+        try? FileManager.default.removeItem(at: stagedFile(for: source))
+    }
+
+    private func stagedFile(for source: Source) -> URL {
+        stagedDir.appendingPathComponent("\(source.createdAt)-\(source.id.uuidString).stage")
+    }
+
+    /// Seals bytes to the vault's P-256 public key. Works while the iPhone is locked (after the first
+    /// unlock); only `openSealedAfterUnlock` can read the result.
+    public func sealForUnlock(_ plain: Data) throws -> Data {
         guard FileManager.default.fileExists(atPath: hybridPubFile.path) else {
             throw VaultError.keyUnavailable("Vault public key not initialized yet; unlock once first.")
         }
         let pubKey = try Data(contentsOf: hybridPubFile)
-        let encoded = try JSONEncoder().encode(source)
-        let sealed = try HybridVaultSealer.sealToPublicKey(encoded, recipientPublicKeyRaw: pubKey)
-        let file = stagedDir.appendingPathComponent("\(source.createdAt)-\(source.id.uuidString).stage")
-        try ProtectedFileSystem.writeProtected(sealed, to: file, protection: .classBCompleteUnlessOpen)
+        return try HybridVaultSealer.sealToPublicKey(plain, recipientPublicKeyRaw: pubKey)
+    }
+
+    /// Opens bytes sealed by `sealForUnlock`. Needs the vault's private key, so only after unlock.
+    public func openSealedAfterUnlock(_ sealed: Data) throws -> Data {
+        guard let privKey = try keyStore.loadKey(account: hybridPrivAccount, tier: .vaultUnlockedOnly) else {
+            throw VaultError.keyUnavailable("The vault's private key isn't available.")
+        }
+        return try HybridVaultSealer.openWithPrivateKey(sealed, recipientPrivateKeyRaw: privKey)
     }
 
     private func mergeStagedLockedOutputsLocked(vaultKey: Data) throws {

@@ -203,6 +203,21 @@ public protocol OnDeviceSpeechTranscriber: Sendable {
     func transcribe(aacData: Data, durationMs: Int64) async throws -> [Segment]
 }
 
+/// Streaming sibling of `OnDeviceSpeechTranscriber` for speak-to-organize (spec §17.3): audio is
+/// appended while the user speaks and the transcript is final when they stop. Implementations are
+/// LocalProvider only: audio and text never leave the device. `producerId` is recorded on the saved
+/// segment, like the batch transcriber's.
+public protocol LiveOnDeviceSpeechTranscriber: AnyObject, Sendable {
+    var producerId: String { get }
+    /// Short engine name shown on the capture card.
+    var engineLabel: String { get }
+    /// Called from the audio thread, in order.
+    func append(_ buffer: AVAudioPCMBuffer)
+    /// Ends the audio and returns the final transcript.
+    func finish() async throws -> String
+    func cancel()
+}
+
 /// Uses Apple on-device Speech recognition (`requiresOnDeviceRecognition = true`) when authorized and installed,
 /// never transmitting audio off-device.
 public final class AppleOnDeviceSpeechTranscriber: OnDeviceSpeechTranscriber {
@@ -551,6 +566,8 @@ public final class MemoryWorkspaceModel: ObservableObject {
         if vault.isUnlocked {
             do {
                 try vault.saveSource(source)
+                // A checkpoint sealed while it was being spoken is older than this copy.
+                vault.discardStagedCopy(of: source)
                 refreshAll()
                 return .saved
             } catch VaultError.locked, VaultError.keyUnavailable {
@@ -560,6 +577,15 @@ public final class MemoryWorkspaceModel: ObservableObject {
         try vault.stageSourceWhileLocked(source)
         refreshAll()
         return sources.contains(where: { $0.id == source.id }) ? .saved : .stagedWhileLocked
+    }
+
+    /// Seals the transcript of a thought that is still being spoken, without reloading the vault, so it
+    /// survives the app being closed (merged like any sealed capture at the next load). The finished
+    /// capture's `saveQuickCapture` replaces it.
+    public func checkpointQuickCapture(_ source: Source) throws {
+        let text = source.segments.map(\.text).joined(separator: "\n")
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= kMaxTextBytes else { return }
+        try vault.stageSourceWhileLocked(source)
     }
 
     public func importFile(from url: URL, allowForgottenReimport: Bool = false) throws {
