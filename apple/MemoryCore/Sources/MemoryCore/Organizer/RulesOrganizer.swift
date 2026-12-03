@@ -22,7 +22,7 @@ public struct RulesOrganizer: Sendable {
         guard !ctx.tokens.isEmpty else { return OrganizerOutput(engine: .rules, candidates: []) }
 
         var drafts: [Draft] = []
-        for clause in Self.clauses(tokens: ctx.tokens, scalars: ctx.scalars) {
+        for clause in Self.clauses(tokens: ctx.tokens, scalars: ctx.scalars, listNames: listNames, parser: ctx.parser) {
             for draft in analyze(clause, ctx) {
                 merge(draft, into: &drafts, ctx)
             }
@@ -50,8 +50,15 @@ public struct RulesOrganizer: Sendable {
     }
 
     /// Sentences split on . ! ? । and new lines; sentences split again on "and / then / aur / phir / ,"
-    /// only when a new command starts after them, so "milk, eggs and bread" stays one clause.
-    static func clauses(tokens: [SpokenToken], scalars: [Unicode.Scalar]) -> [Clause] {
+    /// only when a new command starts after them, so "milk, eggs and bread" stays one clause. Hindi
+    /// commands end with their verb and often arrive without punctuation, so a sentence also splits right
+    /// after "… yaad dilana", "… karna hai" or "… list mein daal do" when another command follows.
+    static func clauses(
+        tokens: [SpokenToken],
+        scalars: [Unicode.Scalar],
+        listNames: [String] = [],
+        parser: SpokenDateParser = SpokenDateParser()
+    ) -> [Clause] {
         guard !tokens.isEmpty else { return [] }
         func gap(_ k: Int) -> ArraySlice<Unicode.Scalar> {
             scalars[tokens[k - 1].range.upperBound..<tokens[k].range.lowerBound]
@@ -68,29 +75,146 @@ public struct RulesOrganizer: Sendable {
 
         var out: [Clause] = []
         for (si, s) in sentences.enumerated() {
+            var pieces: [Range<Int>] = []
             var cStart = s.lowerBound
             var k = s.lowerBound + 1
             while k < s.upperBound {
-                if k > cStart, gap(k).contains(","), isStarter(tokens, k, s.upperBound) {
-                    out.append(Clause(tokens: cStart..<k, sentence: si))
+                if k > cStart, gap(k).contains(","), isStarter(tokens, k, s.upperBound), !pointsForward(tokens, cStart..<k) {
+                    pieces.append(cStart..<k)
                     cStart = k
                     k += 1
                     continue
                 }
                 if k > cStart, let cEnd = OV.connectors.longestMatch(in: tokens, at: k, limit: s.upperBound), cEnd < s.upperBound,
                    isStarter(tokens, cEnd, s.upperBound) || endsHindiClause(tokens[k - 1], connector: tokens[k]) {
-                    out.append(Clause(tokens: cStart..<k, sentence: si))
+                    pieces.append(cStart..<k)
                     cStart = cEnd
                     k = cEnd + 1
+                    continue
+                }
+                if let end = OV.hindiCommandEnds.longestMatch(in: tokens, at: k, limit: s.upperBound), end < s.upperBound,
+                   hasContent(tokens, cStart..<k, parser: parser),
+                   startsAnotherCommand(tokens, end, s.upperBound, parser: parser) {
+                    pieces.append(cStart..<end)
+                    cStart = end
+                    k = end + 1
                     continue
                 }
                 k += 1
             }
             if cStart < s.upperBound {
-                out.append(Clause(tokens: cStart..<s.upperBound, sentence: si))
+                pieces.append(cStart..<s.upperBound)
+            }
+            for piece in pieces {
+                for part in splitLaterBeforeList(tokens, scalars, piece, listNames: listNames) {
+                    out.append(Clause(tokens: part, sentence: si))
+                }
             }
         }
         return out
+    }
+
+    /// "add this to my stack, read the paper": a lead-in that points at what comes next, not back at the
+    /// previous item ("buy milk, add it to my stack").
+    private static func pointsForward(_ t: [SpokenToken], _ r: Range<Int>) -> Bool {
+        var s = r.lowerBound
+        while s < r.upperBound, let e = OV.fillers.longestMatch(in: t, at: s, limit: r.upperBound) {
+            s = e
+        }
+        guard s < r.upperBound else { return false }
+        let leadIn = OV.laterLeadIns.longestMatch(in: t, at: s, limit: r.upperBound)
+            ?? OV.reminderLeadIns.longestMatch(in: t, at: s, limit: r.upperBound)
+        guard leadIn == r.upperBound else { return false }
+        return !(s..<r.upperBound).contains { OV.backReferences.contains(t[$0].key) }
+    }
+
+    /// Words other than fillers, pronouns, glue words and a date.
+    private static func hasContent(_ t: [SpokenToken], _ r: Range<Int>, parser: SpokenDateParser) -> Bool {
+        guard !r.isEmpty else { return false }
+        let dateTokens = Set(parser.parse(tokens: t, in: r)?.tokenIndices ?? [])
+        return r.contains { i in
+            !dateTokens.contains(i) && !OV.stopwords.contains(t[i].key) && !OV.fillers.contains(t[i].key)
+                && !OV.softLeads.contains(t[i].key) && !OV.hindiConnectors.contains(t[i].key)
+        }
+    }
+
+    /// After a Hindi command's verb: does another command follow, rather than more of the same one
+    /// (its time, as in "… call karna hai kal subah")?
+    private static func startsAnotherCommand(_ t: [SpokenToken], _ e: Int, _ limit: Int, parser: SpokenDateParser) -> Bool {
+        var j = e
+        while j < limit, OV.softLeads.contains(t[j].key) || OV.hindiConnectors.contains(t[j].key) {
+            j += 1
+        }
+        guard j < limit else { return false }
+        if !OV.dateStarters.contains(t[j].key), isStarter(t, j, limit) { return true }
+        var m = j
+        while m < limit {
+            if OV.hindiCommandEnds.longestMatch(in: t, at: m, limit: limit) != nil {
+                return hasContent(t, j..<m, parser: parser)
+            }
+            m += 1
+        }
+        return false
+    }
+
+    /// "baad mein dekhna naya camera review, doodh aur bread groceries list mein daal do": a Later item
+    /// said marker-first, then a list said verb-last, with no full stop between them. Splits where the
+    /// list's items start: after a comma; else at a word the recognizer capitalized mid-sentence, if that
+    /// leaves the first item one or two words long; else one word before the first "aur".
+    private static func splitLaterBeforeList(
+        _ t: [SpokenToken],
+        _ scalars: [Unicode.Scalar],
+        _ r: Range<Int>,
+        listNames: [String]
+    ) -> [Range<Int>] {
+        var s = r.lowerBound
+        while s < r.upperBound, let e = OV.fillers.longestMatch(in: t, at: s, limit: r.upperBound) {
+            s = e
+        }
+        guard s < r.upperBound, let markerEnd = OV.laterMarkers.longestMatch(in: t, at: s, limit: r.upperBound),
+              let listIdx = (markerEnd..<r.upperBound).first(where: { i in
+                  OV.listWords.contains(t[i].key) && i + 1 < r.upperBound && OV.hindiIn.contains(t[i + 1].key)
+                      && ((i + 2)..<r.upperBound).allSatisfy {
+                          OV.hindiListVerbs.contains(t[$0].key) || OV.trailingFillers.contains(t[$0].key)
+                      }
+              }) else { return [r] }
+        let known = listNames.map { ListNameMatcher.keys($0) }.filter { !$0.isEmpty }
+        var nameStart = listIdx - 1
+        for len in stride(from: 3, through: 1, by: -1) where listIdx - len > markerEnd {
+            if known.contains(((listIdx - len)..<listIdx).map { ListNameMatcher.singular(t[$0].key) }) {
+                nameStart = listIdx - len
+                break
+            }
+        }
+        while nameStart - 1 > markerEnd, OV.possessives.contains(t[nameStart - 1].key) {
+            nameStart -= 1
+        }
+        // The Later item and the list each keep at least one word.
+        guard nameStart - markerEnd >= 2 else { return [r] }
+        let candidates = (markerEnd + 1)..<nameStart
+
+        func isLatin(_ i: Int, upper: Bool) -> Bool {
+            guard let c = scalars[t[i].range].first, c.isASCII, c.properties.isAlphabetic else { return false }
+            return upper ? c.properties.isUppercase : c.properties.isLowercase
+        }
+        let split: Int
+        if let comma = candidates.first(where: { i in
+            scalars[t[i - 1].range.upperBound..<t[i].range.lowerBound].contains(",")
+        }) {
+            split = comma
+        } else {
+            let firstItemEnd = candidates.first(where: { OV.itemSeparators.contains(t[$0].key) }) ?? nameStart
+            let capital = candidates.last(where: { i in
+                i < firstItemEnd && isLatin(i, upper: true) && isLatin(i - 1, upper: false)
+            })
+            if let capital, firstItemEnd - capital <= 2 {
+                split = capital
+            } else {
+                split = max(firstItemEnd - 1, markerEnd + 1)
+            }
+        }
+        guard split > markerEnd, split < nameStart else { return [r] }
+        return [r.lowerBound..<split, split..<r.upperBound]
     }
 
     private static func isSentenceBreak(_ gap: ArraySlice<Unicode.Scalar>, previous: SpokenToken, next: SpokenToken) -> Bool {
@@ -442,24 +566,29 @@ public struct RulesOrganizer: Sendable {
         while start < content.upperBound, OV.softLeads.contains(t[start].key) { start += 1 }
         let usable = (start..<content.upperBound).filter { !dateSet.contains($0) }
 
-        // English: "add milk, eggs and bread to my groceries list" / "put X on the shopping list" / "add X to groceries"
-        if let first = usable.first, OV.listVerbs.contains(t[first].key) {
-            for (pos, p) in usable.enumerated() where pos > 0 && OV.listPrepositions.contains(t[p].key) {
+        // English: "add milk, eggs and bread to my groceries list" / "put X on the shopping list" / "add X to groceries".
+        // Recognizers sometimes drop the verb ("milk, eggs and bread to my groceries list"); then the word "list" is required.
+        if let first = usable.first {
+            let verbFirst = OV.listVerbs.contains(t[first].key)
+            let verbless = !verbFirst && !OV.starterWords.contains(t[first].key) && !OV.stopwords.contains(t[first].key)
+            for (pos, p) in usable.enumerated() where (verbFirst || verbless) && pos > 0 && OV.listPrepositions.contains(t[p].key) {
                 var nameStart = p + 1
                 while nameStart < content.upperBound, OV.possessives.contains(t[nameStart].key) { nameStart += 1 }
                 let after = usable.filter { $0 >= nameStart }
                 guard !after.isEmpty else { continue }
-                let itemIdx = usable.filter { $0 > first && $0 < p }
+                let itemIdx = usable.filter { (verbFirst ? $0 > first : $0 >= first) && $0 < p }
                 guard !itemIdx.isEmpty else { continue }
                 if let listPos = after.firstIndex(where: { OV.listWords.contains(t[$0].key) }), listPos > 0 {
                     let nameRange = after[0]..<after[listPos]
                     let trailing = after[(listPos + 1)...]
                     guard trailing.allSatisfy({ OV.trailingFillers.contains(t[$0].key) }) else { continue }
+                    if verbless, nameRange.count > 3 || nameRange.contains(where: { OV.stopwords.contains(t[$0].key) }) { continue }
                     let name = resolvedName(nameRange)
                     let found = items(from: itemIdx)
                     guard !found.isEmpty else { continue }
                     return ListTarget(name: name, items: found, reason: "Heard “\(ctx.text(Array(p..<(after[listPos] + 1))))”")
                 }
+                guard verbFirst else { continue }
                 // Without the word "list": the name must be one of your lists.
                 let trimmedAfter = after.filter { !OV.trailingFillers.contains(t[$0].key) }
                 if let lastName = trimmedAfter.last, let known = matchesKnown(trimmedAfter[0]..<(lastName + 1)),
@@ -575,6 +704,21 @@ enum OV {
         "(mere|meri|my) stack (mein|me|main|men)",
         "बाद में (देखना|देखेंगे|देखूंगा|देखूँगा|सोचना|करना|देख)?", "बाद के लिए", "स्टैक में (डाल|डालो|डाल दो|रखो|रख दो)?"
     ])
+    /// Where a Hindi command ends: its verb ("… yaad dilana", "… karna hai", "… list mein daal do", "… baad mein dekhna").
+    static let hindiCommandEnds = SpokenPhraseSet([
+        "yaad (dila|dilana|dilao|dila do|dila dena|dilaana|dilaiye|dilaye|dilaa|dila dijiye)",
+        "remind (karna|karo|kar do|kar dena|kar dijiye)", "reminder (laga|lagao|laga do|set karo|set kar do)",
+        "याद (दिला|दिलाना|दिलाओ|दिला दो|दिला देना|दिलाइए)", "रिमाइंड (करना|करो|कर दो|कर देना)",
+        "(karna|karni) (hai|h|he|padega|padegi|hoga|chahiye)", "(lena|lana|jana|jaana|dena|bhejna|bharna) (hai|h|he|padega)",
+        "(करना|करनी) (है|पड़ेगा|होगा|चाहिए)", "(लेना|लाना|जाना|देना|भेजना|भरना) है",
+        "(list|lists|लिस्ट|suchi|सूची) (mein|me|main|men|में|par|pe|पर|पे) (add|daal|dal|daalo|dalo|likh|likho|jod|jodo|डाल|डालो|लिखो|जोड़ो|ऐड) (do|dena|de|karo|kar do|kar dena|दो|देना|करो|कर दो)?",
+        "(baad|bad) (mein|me|main|men) (dekhna|dekhenge|dekhunga|dekhungi|sochna|sochenge|padhna)",
+        "बाद में (देखना|देखेंगे|देखूंगा|देखूँगा|सोचना)"
+    ])
+    /// Pronouns that point back at the previous item ("buy milk, add it to my stack").
+    static let backReferences = keys(["it", "that", "them", "those"])
+    /// Starter words that are really a date ("… karna hai, kal subah …").
+    static let dateStarters = keys(["kal", "aaj", "parso", "कल", "आज", "परसों"])
     static let laterLeadIns = SpokenPhraseSet([
         "(add|put|save|keep) (this|it|that)? (to|on|in|into) (my|the)? (later)? stack",
         "for later", "later"

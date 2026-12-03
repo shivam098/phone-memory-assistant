@@ -614,7 +614,7 @@ enum V {
     ])
     static let noon = keys(["noon", "midday"])
     static let midnight = keys(["midnight"])
-    static let baje = keys(["baje", "bje", "bajey", "बजे", "baja", "बजा"])
+    static let baje = keys(["baje", "bje", "bajey", "bej", "बजे", "baja", "बजा"])
     static let oclock = keys(["oclock"])
     static let oKey = SpokenTokenizer.tokenize("o").first!.key
     static let clockKey = SpokenTokenizer.tokenize("clock").first!.key

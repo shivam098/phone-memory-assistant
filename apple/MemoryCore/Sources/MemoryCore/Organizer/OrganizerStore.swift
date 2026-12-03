@@ -428,7 +428,7 @@ public final class OrganizerStore: ObservableObject {
         }
     }
 
-    static func cleanName(_ s: String) -> String {
+    nonisolated static func cleanName(_ s: String) -> String {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return String(t.prefix(60))
     }
@@ -939,6 +939,17 @@ public final class OrganizerStore: ObservableObject {
             return true
         }
         return ok ? stored : nil
+    }
+}
+
+extension LockedCaptureResult {
+    /// Where a task will be filed, as far as it is known while locked: the default list it matches,
+    /// or the list name that was said, or the Inbox. Nil for other kinds.
+    public func listTitle(for item: OrganizedItem) -> String? {
+        guard item.kind == .task else { return nil }
+        guard let spoken = listNames[item.id], !OrganizerStore.cleanName(spoken).isEmpty else { return "Inbox" }
+        let defaults = OrganizerDocument.seeded(now: .distantPast).lists
+        return ListNameMatcher.match(spoken, in: defaults)?.title ?? OrganizerStore.cleanName(spoken)
     }
 }
 

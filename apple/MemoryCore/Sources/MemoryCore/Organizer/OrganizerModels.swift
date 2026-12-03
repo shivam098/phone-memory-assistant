@@ -231,6 +231,9 @@ public struct CaptureRecord: Codable, Equatable, Identifiable, Sendable {
     public var organizedAfterUnlock: Bool
     /// Organized the moment it was said, on a locked iPhone; filed into your lists at the next unlock.
     public var organizedWhileLocked: Bool
+    /// Phone Memory was closed before the capture finished; organized from the last checkpoint, so the
+    /// final few seconds may be missing.
+    public var recoveredAfterInterruption: Bool
 
     public init(
         id: UUID = UUID(),
@@ -250,7 +253,8 @@ public struct CaptureRecord: Codable, Equatable, Identifiable, Sendable {
         droppedSuggestions: [String] = [],
         reviewed: Bool = false,
         organizedAfterUnlock: Bool = false,
-        organizedWhileLocked: Bool = false
+        organizedWhileLocked: Bool = false,
+        recoveredAfterInterruption: Bool = false
     ) {
         self.id = id
         self.sourceId = sourceId
@@ -270,12 +274,13 @@ public struct CaptureRecord: Codable, Equatable, Identifiable, Sendable {
         self.reviewed = reviewed
         self.organizedAfterUnlock = organizedAfterUnlock
         self.organizedWhileLocked = organizedWhileLocked
+        self.recoveredAfterInterruption = recoveredAfterInterruption
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, sourceId, createdAt, durationMs, localeIdentifier, speechEngine, mode, trigger, organizer
         case organizerReason, egressBadge, itemIds, status, problem, droppedSuggestions, reviewed, organizedAfterUnlock
-        case organizedWhileLocked
+        case organizedWhileLocked, recoveredAfterInterruption
     }
 
     public init(from decoder: Decoder) throws {
@@ -298,6 +303,7 @@ public struct CaptureRecord: Codable, Equatable, Identifiable, Sendable {
         reviewed = try c.decodeIfPresent(Bool.self, forKey: .reviewed) ?? false
         organizedAfterUnlock = try c.decodeIfPresent(Bool.self, forKey: .organizedAfterUnlock) ?? false
         organizedWhileLocked = try c.decodeIfPresent(Bool.self, forKey: .organizedWhileLocked) ?? false
+        recoveredAfterInterruption = try c.decodeIfPresent(Bool.self, forKey: .recoveredAfterInterruption) ?? false
     }
 }
 
@@ -405,6 +411,10 @@ public struct PendingQuickCapture: Codable, Equatable, Identifiable, Sendable {
     public var hasSealedResult: Bool
     /// Reminder notifications scheduled while locked (ids only), kept until the items are filed.
     public var reminderItemIds: [UUID]
+    /// Written by a checkpoint while still listening: if it is still here later, the capture never finished.
+    public var interrupted: Bool
+    /// Written while protected data was unavailable (the iPhone was locked).
+    public var savedWhileLocked: Bool
 
     public init(
         sourceId: UUID,
@@ -415,7 +425,9 @@ public struct PendingQuickCapture: Codable, Equatable, Identifiable, Sendable {
         mode: QuickCaptureMode,
         trigger: String,
         hasSealedResult: Bool = false,
-        reminderItemIds: [UUID] = []
+        reminderItemIds: [UUID] = [],
+        interrupted: Bool = false,
+        savedWhileLocked: Bool = false
     ) {
         self.sourceId = sourceId
         self.createdAt = createdAt
@@ -426,10 +438,13 @@ public struct PendingQuickCapture: Codable, Equatable, Identifiable, Sendable {
         self.trigger = trigger
         self.hasSealedResult = hasSealedResult
         self.reminderItemIds = reminderItemIds
+        self.interrupted = interrupted
+        self.savedWhileLocked = savedWhileLocked
     }
 
     private enum CodingKeys: String, CodingKey {
         case sourceId, createdAt, durationMs, localeIdentifier, speechEngine, mode, trigger, hasSealedResult, reminderItemIds
+        case interrupted, savedWhileLocked
     }
 
     public init(from decoder: Decoder) throws {
@@ -443,6 +458,8 @@ public struct PendingQuickCapture: Codable, Equatable, Identifiable, Sendable {
         trigger = try c.decodeIfPresent(String.self, forKey: .trigger) ?? ""
         hasSealedResult = try c.decodeIfPresent(Bool.self, forKey: .hasSealedResult) ?? false
         reminderItemIds = try c.decodeIfPresent([UUID].self, forKey: .reminderItemIds) ?? []
+        interrupted = try c.decodeIfPresent(Bool.self, forKey: .interrupted) ?? false
+        savedWhileLocked = try c.decodeIfPresent(Bool.self, forKey: .savedWhileLocked) ?? false
     }
 }
 

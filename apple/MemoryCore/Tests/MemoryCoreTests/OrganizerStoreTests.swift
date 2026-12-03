@@ -236,6 +236,7 @@ final class OrganizerStoreTests: XCTestCase {
         XCTAssertEqual(prepared.record.status, .organized)
         XCTAssertEqual(prepared.record.itemIds, prepared.items.map(\.id))
         XCTAssertNotNil(prepared.items.first?.remindAt, "the reminder time is known before unlock")
+        XCTAssertEqual(prepared.items.map { prepared.listTitle(for: $0) }, [nil, "Packing", "Packing", "Groceries"])
 
         // It crosses the unlock as sealed bytes in the Class B stage.
         let dir = makeDirectory()

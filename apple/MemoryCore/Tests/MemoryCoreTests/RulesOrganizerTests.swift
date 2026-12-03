@@ -202,4 +202,59 @@ final class RulesOrganizerTests: XCTestCase {
         let words = clauses.map { c in c.tokens.map { tokens[$0].raw }.joined(separator: " ") }
         XCTAssertEqual(words, ["buy milk eggs and bread", "call the bank"])
     }
+
+    // MARK: - What the on-device recognizer actually returned for synthesized test speech
+
+    private func summary(_ items: [OrganizerCandidate]) -> [String] {
+        items.map { "\($0.kind.rawValue.lowercased()): \($0.title)\($0.listName.map { " → \($0)" } ?? "")" }
+    }
+
+    func testRecognizerDroppedTheListVerb() {
+        // Said "Add milk, eggs and bread to my groceries list"; the recognizer dropped "Add".
+        let items = organize("Milk, eggs and bread to my groceries list.")
+        XCTAssertEqual(summary(items), ["task: Milk → Groceries", "task: Eggs → Groceries", "task: Bread → Groceries"])
+        XCTAssertEqual(summary(organize("Talk to my manager about the list.")), ["note: Talk to my manager about the list"])
+    }
+
+    func testLeadInBeforeACommaPointsForward() throws {
+        let text = "Remind me to call mom tomorrow at 6 PM. Also, I need to buy milk and add this to my stack, "
+            + "read the paper on Transformers. Idea for the app, a wiki digest that goes out every Sunday."
+        let items = organize(text)
+        XCTAssertEqual(summary(items), [
+            "reminder: Call mom",
+            "task: Buy milk",
+            "later: Read the paper on Transformers",
+            "note: Idea for the app, a wiki digest that goes out every Sunday"
+        ])
+        XCTAssertEqual(items.first?.remindAt, d(3, 13, 18))
+        XCTAssertEqual(evidence(items[2], in: text), "add this to my stack, read the paper on Transformers")
+        // "it" points back: the stack phrase still moves the previous item.
+        XCTAssertEqual(summary(organize("Buy a new charger, add it to my stack")), ["later: Buy a new charger"])
+    }
+
+    func testHindiCommandsSplitAfterTheirVerb() throws {
+        let devanagariSpeech = organize("So behen nau baje Doctor ko Kaul karna hai baad mein dekhna nava camera review")
+        XCTAssertEqual(summary(devanagariSpeech), ["task: Behen Doctor ko Kaul karna", "later: Nava camera review"])
+        XCTAssertEqual(devanagariSpeech.first?.dueDate, d(3, 13, 9))
+        XCTAssertEqual(devanagariSpeech.first?.dueHasTime, true)
+
+        let text = "Shaam panch bej mummy ko call kar yaad dilana baad mein dekhna nava camera review "
+            + "Doodh aur bread groceries list mein dal Do."
+        let items = organize(text)
+        XCTAssertEqual(summary(items), [
+            "reminder: Mummy ko call kar",
+            "later: Nava camera review",
+            "task: Doodh → Groceries",
+            "task: Bread → Groceries"
+        ])
+        XCTAssertEqual(items.first?.remindAt, d(3, 12, 17))
+        XCTAssertEqual(evidence(items[1], in: text), "baad mein dekhna nava camera review")
+
+        // A time after the verb belongs to the same command.
+        let one = organize("mummy ko call karna hai shaam ko, yaad dilana")
+        XCTAssertEqual(summary(one), ["reminder: Mummy ko call karna"])
+        XCTAssertEqual(summary(organize("doodh lena hai aur bijli ka bill bharna hai")), [
+            "task: Doodh lena", "task: Bijli ka bill bharna"
+        ])
+    }
 }
