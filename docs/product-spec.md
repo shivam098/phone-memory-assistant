@@ -406,8 +406,13 @@ and control, and `phonememory://capture?mode=later`.
   lined up, follow them as a separate segment, so nothing heard or typed is
   lost. The capture is organized from the vault's copy, never from older
   words. A transcript corrected while it is being organized is organized again
-  from the corrected words, up to 3 times; after that its items are filed and
-  their citations follow the correction.
+  from the corrected words, up to 3 times. If its words are still changing
+  after that, nothing is filed or scheduled from them: the result says "It
+  changed in Notebook while it was being organized, so nothing was filed yet",
+  and it is organized again at the next launch or unlock, while other captures
+  go on. Only a new revision with the same words is filed, with its citations
+  moved to it. "Organize with rules" on a card whose words keep changing leaves
+  its items as they were and asks to try again.
 - **Filed means on disk.** A capture counts as filed only once the organized
   store has been written. If that write fails, nothing is filed and no reminder
   is set; the result says why, the transcript stays in Notebook, and its
@@ -635,7 +640,12 @@ is closed before unlock:
    staged result whose words no longer match the vault's copy (a correction
    was kept at the merge): it is organized again from the vault's copy, and
    the reminders set while locked are replaced. While later words are still
-   waiting to be merged, the capture waits too.
+   waiting to be merged, the capture waits too; it is never organized from the
+   older copy. If they still can't be merged a week after it was said, it
+   stops waiting: its card needs a look ("Its last words couldn't be added to
+   Notebook, so it wasn't organized from the earlier ones"), with no items or
+   reminders, until the transcript is checked and organized from the card. A
+   capture forgotten meanwhile is dropped.
 
 Only the durable write into the organized store and vault waits for unlock. A
 kill loses at most the last 4 seconds of speech. A capture before the app's
@@ -651,7 +661,14 @@ scheduled then.
 26.5:
 
 - **Tests.** Unit tests in `apple/MemoryCore` cover the rules organizer, date
-  parsing, the verifier, the store and locked staging. A UI test tour drives
+  parsing, the verifier, the store and locked staging. Tests hosted in the iOS
+  app run the production capture filer with test folders, a stand-in
+  notification center and no microphone: a failed organizer write shows its
+  error and schedules nothing, then the next launch files it once with one
+  reminder; a capture that couldn't be noted for later says it won't be
+  organized automatically, and isn't; words still changing after 3 runs, and
+  later words that never reach Notebook, are never organized from older
+  words; a forgotten capture is dropped. A UI test tour drives
   every screen, the widget and control galleries, Spotlight, a simulated locked
   capture and a kill before unlock. It also presses the **Capture thought**
   control in Control Center over the Lock Screen, with the lock simulated, and

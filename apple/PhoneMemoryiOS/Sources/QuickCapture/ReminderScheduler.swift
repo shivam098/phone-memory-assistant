@@ -22,6 +22,45 @@ enum ReminderScheduleOutcome: Equatable {
     }
 }
 
+/// The parts of the notification center reminders use, so a test can see what would be scheduled.
+@MainActor
+protocol ReminderNotificationCenter: AnyObject {
+    func settings() async -> (authorization: UNAuthorizationStatus, timeSensitive: UNNotificationSetting)
+    func requestAuthorization() async -> Bool
+    func add(_ request: UNNotificationRequest) async throws
+    func pendingNotificationRequests() async -> [UNNotificationRequest]
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+}
+
+/// iOS's notification center.
+@MainActor
+final class SystemReminderNotificationCenter: ReminderNotificationCenter {
+    nonisolated init() {}
+
+    private var center: UNUserNotificationCenter { .current() }
+
+    func settings() async -> (authorization: UNAuthorizationStatus, timeSensitive: UNNotificationSetting) {
+        let settings = await center.notificationSettings()
+        return (settings.authorizationStatus, settings.timeSensitiveSetting)
+    }
+
+    func requestAuthorization() async -> Bool {
+        (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+    }
+
+    func add(_ request: UNNotificationRequest) async throws {
+        try await center.add(request)
+    }
+
+    func pendingNotificationRequests() async -> [UNNotificationRequest] {
+        await center.pendingNotificationRequests()
+    }
+
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+    }
+}
+
 /// Keeps local notifications in step with reminder items (spec: Items and reminders): one notification per open
 /// reminder with a time in the future. Nothing leaves the iPhone; the notification text is the
 /// reminder's title, and iOS's "Show Previews" setting decides whether it appears on the Lock Screen.
@@ -51,6 +90,11 @@ final class ReminderScheduler: ObservableObject {
     /// Items whose notification must stay even though the organizer doesn't list them yet: reminders
     /// scheduled while the iPhone was locked, before their capture is filed at unlock (spec: Locked capture).
     var protectedItemIds: @MainActor () -> Set<UUID> = { [] }
+    private let center: any ReminderNotificationCenter
+
+    init(center: any ReminderNotificationCenter = SystemReminderNotificationCenter()) {
+        self.center = center
+    }
 
     /// Schedules the reminders of a capture that was just filed, right away (also while the iPhone is
     /// locked), rather than waiting for the debounced reconcile, which may not run before iOS suspends
@@ -65,11 +109,10 @@ final class ReminderScheduler: ObservableObject {
         let now = Date()
         let due = items.filter { $0.kind == .reminder && !$0.isDone && ($0.remindAt ?? .distantPast) > now }
         guard !due.isEmpty else { return .none }
-        let center = UNUserNotificationCenter.current()
-        var status = await center.notificationSettings().authorizationStatus
+        var status = await center.settings().authorization
         if status == .notDetermined, canAskPermission {
-            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-            status = await center.notificationSettings().authorizationStatus
+            _ = await center.requestAuthorization()
+            status = await center.settings().authorization
         }
         authorization = status
         switch status {
@@ -94,14 +137,14 @@ final class ReminderScheduler: ObservableObject {
     }
 
     func refreshAuthorization() async {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        authorization = settings.authorizationStatus
-        timeSensitive = settings.timeSensitiveSetting
+        let settings = await center.settings()
+        authorization = settings.authorization
+        timeSensitive = settings.timeSensitive
     }
 
     /// Asks for permission (only from a visible screen, after the user has a reminder).
     func requestAuthorization() async -> Bool {
-        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        let granted = await center.requestAuthorization()
         await refreshAuthorization()
         return granted
     }
@@ -132,26 +175,26 @@ final class ReminderScheduler: ObservableObject {
         defer { lastPlan = plan }
         guard let previous = lastPlan else { return }
         let change = ReminderPlan.changes(from: previous, to: plan, keep: protectedItemIds())
-        let center = UNUserNotificationCenter.current()
         if !change.remove.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: change.remove.map { Self.identifierPrefix + $0.uuidString })
         }
         guard !change.schedule.isEmpty, [.authorized, .provisional, .ephemeral].contains(authorization) else { return }
-        for item in items where change.schedule.contains(item.id) {
-            if let request = Self.request(for: item) {
-                center.add(request) { _ in }
+        let requests = items.filter { change.schedule.contains($0.id) }.compactMap(Self.request(for:))
+        let center = center
+        Task {
+            for request in requests {
+                try? await center.add(request)
             }
         }
     }
 
     func reconcile(items: [OrganizedItem], canAskPermission: Bool) async {
-        let center = UNUserNotificationCenter.current()
         let wanted = ReminderPlan.wanted(items, now: Date())
 
-        var status = await center.notificationSettings().authorizationStatus
+        var status = await center.settings().authorization
         if status == .notDetermined, !wanted.isEmpty, canAskPermission {
-            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-            status = await center.notificationSettings().authorizationStatus
+            _ = await center.requestAuthorization()
+            status = await center.settings().authorization
         }
         authorization = status
         guard status == .authorized || status == .provisional || status == .ephemeral else { return }

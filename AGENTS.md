@@ -45,7 +45,9 @@ Start here for coding agents and new contributors on any machine.
       `Views`, plus `Shared` (compiled into the app and the widget);
     - the `PhoneMemoryWidgets` extension holds the controls, widgets and Live
       Activity;
-    - `PhoneMemoryiOSUITests` is a Simulator screenshot tour.
+    - `PhoneMemoryiOSTests` runs the production capture filer in the app on a
+      Simulator, with test folders and no microphone; `PhoneMemoryiOSUITests`
+      is a Simulator screenshot tour.
   - Also present: `docs/` and `tools/fetch-models.mjs`.
 - **Planned layout:** `windows/` (Step 5: .NET 10 / WinUI 3 passing
   `spec/fixtures/`). Keep `:core` and `:app` at their paths.
@@ -125,8 +127,10 @@ node tools/fetch-models.mjs speech                # Node.js 20+; also: text
 
 - **Apple (macOS with Xcode):** `(cd apple/MemoryCore && swift test)` and
   `xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`
-  (plus `-scheme PhoneMemoryiOS -destination 'generic/platform=iOS'`); regenerate
-  the project from `apple/project.yml` with `xcodegen` if target files change.
+  (plus `-scheme PhoneMemoryiOS -destination 'generic/platform=iOS'`, and the
+  Simulator `xcodebuild test ... -only-testing:PhoneMemoryiOSTests` in the
+  README); regenerate the project from `apple/project.yml` with `xcodegen` if
+  target files change.
 - **Windows (once `windows/` exists):** `dotnet test` with the .NET 10 SDK;
   use Visual Studio for WinUI 3.
 - Every port's unit tests run the shared `spec/fixtures/` vectors.

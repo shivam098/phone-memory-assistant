@@ -127,11 +127,14 @@ test data, not signed production distribution.
 (cd apple/MemoryCore && swift test)
 xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryiOS -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+xcodebuild test -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryiOS -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:PhoneMemoryiOSTests CODE_SIGNING_ALLOWED=NO
 ```
 
 The Xcode project is generated from `apple/project.yml` (`cd apple && xcodegen`).
-`PhoneMemoryiOSUITests` is a Simulator screenshot tour, not a device test; the
-header of `ScreenshotTourTests.swift` lists its inputs.
+`PhoneMemoryiOSTests` runs in the app on a Simulator: it drives the production
+capture filer with test folders and a stand-in notification center, never the
+microphone. `PhoneMemoryiOSUITests` is a Simulator screenshot tour, not a device
+test; the header of `ScreenshotTourTests.swift` lists its inputs.
 
 ## Try speak to organize (iPhone)
 

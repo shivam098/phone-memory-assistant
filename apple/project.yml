@@ -90,6 +90,7 @@ targets:
       - target: PhoneMemoryWidgets
     scheme:
       testTargets:
+        - PhoneMemoryiOSTests
         - PhoneMemoryiOSUITests
 
   # The only app extension (free Personal Teams get 10 App IDs per 7 days):
@@ -137,6 +138,22 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.ios.uitests
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: PhoneMemoryiOS
+
+  # Simulator-only tests hosted in the app: the production capture filer with test storage,
+  # a stand-in notification center and no microphone.
+  PhoneMemoryiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: PhoneMemoryiOSTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.ios.tests
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
     dependencies:

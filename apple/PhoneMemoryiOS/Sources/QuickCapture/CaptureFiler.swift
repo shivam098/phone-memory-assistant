@@ -44,7 +44,17 @@ final class CaptureFiler {
     let pending: PendingQuickCaptureQueue
     let lockedStage: LockedCaptureStage
     let reminders: ReminderScheduler
-    let runner = CaptureOrganizerRunner()
+    let runner: CaptureOrganizerRunner
+    /// Runs the organizer on a transcript (the runner above); a test can change the transcript meanwhile.
+    typealias Organize = @MainActor (
+        _ transcript: String,
+        _ mode: QuickCaptureMode,
+        _ listNames: [String],
+        _ preference: OrganizerPreference,
+        _ language: CaptureLanguage,
+        _ now: Date
+    ) async -> OrganizeOutcome
+    private let organize: Organize
 
     /// The capture being spoken or filed right now; pending work for it is left alone.
     private(set) var inFlightSourceId: UUID?
@@ -64,7 +74,8 @@ final class CaptureFiler {
         settings: CaptureSettings,
         pending: PendingQuickCaptureQueue,
         lockedStage: LockedCaptureStage,
-        reminders: ReminderScheduler
+        reminders: ReminderScheduler,
+        organize: Organize? = nil
     ) {
         self.workspace = workspace
         self.store = store
@@ -72,6 +83,18 @@ final class CaptureFiler {
         self.pending = pending
         self.lockedStage = lockedStage
         self.reminders = reminders
+        let runner = CaptureOrganizerRunner()
+        self.runner = runner
+        self.organize = organize ?? { transcript, mode, listNames, preference, language, now in
+            await runner.organize(
+                transcript: transcript,
+                mode: mode,
+                listNames: listNames,
+                preference: preference,
+                language: language,
+                now: now
+            )
+        }
     }
 
     /// Item ids whose reminders were scheduled while locked and whose capture isn't filed yet.
@@ -161,14 +184,22 @@ final class CaptureFiler {
         if ProtectedData.isAvailable {
             store.loadIfNeeded()
         }
-        guard let (outcome, organized) = await organizeLatest(
+        let outcome: OrganizeOutcome
+        let organized: Source
+        switch await organizeLatest(
             saved,
             mode: record.mode,
             preference: settings.organizer,
             language: language,
             now: record.createdAt
-        ) else {
+        ) {
+        case .organized(let o, let s):
+            (outcome, organized) = (o, s)
+        case .forgotten:
             return dropForgotten(source.id)
+        case .superseded:
+            // Nothing is filed or scheduled from words that are no longer the transcript.
+            return .failed("\(Self.supersededMessage) \(intentKept ? Self.queuedMessage : Self.notQueuedMessage)")
         }
         switch outcome {
         case .organized(let output, let reason):
@@ -194,49 +225,64 @@ final class CaptureFiler {
         }
     }
 
+    private enum LatestOrganize {
+        /// Organized from `source`, whose words are still the transcript's (its revision may be older:
+        /// filing re-anchors its citations, see `fileNow`).
+        case organized(OrganizeOutcome, Source)
+        /// The transcript was forgotten meanwhile.
+        case forgotten
+        /// Its words were still changing after `maxReorganizeRuns` runs: nothing may be filed from them.
+        case superseded
+    }
+
+    /// Said when a capture's words changed every time it was organized, so nothing was filed.
+    static let supersededMessage = "It changed in Notebook while it was being organized, so nothing was filed yet."
+
     /// Runs the organizer, then checks that the transcript it read is still the one in the vault: work
-    /// for a transcript forgotten meanwhile is dropped (nil), and a transcript corrected meanwhile is
-    /// organized again from the corrected words.
+    /// for a transcript forgotten meanwhile is dropped, and a transcript corrected meanwhile is organized
+    /// again from the corrected words, up to `maxReorganizeRuns` times.
     private func organizeLatest(
         _ source: Source,
         mode: QuickCaptureMode,
         preference: OrganizerPreference,
         language: CaptureLanguage,
         now: Date
-    ) async -> (OrganizeOutcome, Source)? {
+    ) async -> LatestOrganize {
         var current = source
         var run = 0
         while true {
             run += 1
-            let outcome = await runner.organize(
-                transcript: current.segments.map(\.text).joined(separator: "\n"),
-                mode: mode,
-                listNames: store.isLoaded ? store.lists.map(\.title) : Self.lockedListNames,
-                preference: preference,
-                language: language,
-                now: now
+            let outcome = await organize(
+                current.segments.map(\.text).joined(separator: "\n"),
+                mode,
+                store.isLoaded ? store.lists.map(\.title) : Self.lockedListNames,
+                preference,
+                language,
+                now
             )
-            if wasForgotten(current.id) { return nil }
-            guard run < Self.maxReorganizeRuns,
-                  let latest = workspace?.sources.first(where: { $0.id == current.id }),
+            if wasForgotten(current.id) { return .forgotten }
+            guard let latest = workspace?.sources.first(where: { $0.id == current.id }),
                   latest.revision != current.revision else {
-                // Still changing after a few runs: filed as organized, and its citations follow the
-                // correction (see `fileNow`).
-                return (outcome, current)
+                return .organized(outcome, current)
+            }
+            guard run < Self.maxReorganizeRuns else {
+                // Same words in a newer revision can be filed; changed words can't.
+                return latest.segments.map(\.text) == current.segments.map(\.text) ? .organized(outcome, current) : .superseded
             }
             current = latest
         }
     }
 
+    /// Said when a saved capture couldn't be filed but its pending note is kept.
+    static let queuedMessage = "What you said is saved in Notebook and will be organized again the next time Phone Memory opens."
     /// Said when a saved capture couldn't be filed and its pending note couldn't be written either.
-    private static let notQueuedMessage = "What you said is saved in Notebook, but Phone Memory couldn't note it for organizing later, so it won't be organized automatically."
+    static let notQueuedMessage = "What you said is saved in Notebook, but Phone Memory couldn't note it for organizing later, so it won't be organized automatically."
 
     /// Why a capture couldn't be filed although its transcript is saved; it is organized again later
     /// only if its pending note was kept (`intentKept`).
     private func notFiledMessage(intentKept: Bool) -> String {
         let why = store.lastSaveError ?? "Your organized items couldn't be opened."
-        guard intentKept else { return "\(why) \(Self.notQueuedMessage)" }
-        return "\(why) What you said is saved in Notebook and will be organized again the next time Phone Memory opens."
+        return "\(why) \(intentKept ? Self.queuedMessage : Self.notQueuedMessage)"
     }
 
     /// Files a capture and, only once that is on disk, drops its recovery entry (and any result sealed
@@ -287,6 +333,12 @@ final class CaptureFiler {
 
     // MARK: - After unlock
 
+    /// How long a capture waits for its transcript to reach the vault before it stops waiting.
+    private static let pendingRetention: TimeInterval = 7 * 24 * 3600
+
+    /// On the card of a capture whose last words never reached Notebook (see `processPending`).
+    static let unmergedProblem = "Its last words couldn't be added to Notebook, so it wasn't organized from the earlier ones. Check the transcript, then organize it."
+
     /// Files captures that couldn't be filed when they were said (spec: Locked capture). A result organized while
     /// locked is filed as it was (same items, so its reminders stay matched); the rest are organized
     /// now, with the date they were said so "tomorrow" keeps its meaning.
@@ -327,14 +379,9 @@ final class CaptureFiler {
                 }
                 continue
             }
-            if workspace.vault.hasStagedCopy(of: sourceId), Date().timeIntervalSince(createdAt) < 7 * 24 * 3600 {
-                // Later words couldn't be merged yet (the vault's journal wasn't written): organized once
-                // they are, not from the older copy.
-                continue
-            }
             guard let source = workspace.sources.first(where: { $0.id == sourceId }) else {
                 // Not merged yet (or forgotten); give up after a week.
-                if Date().timeIntervalSince(createdAt) > 7 * 24 * 3600 {
+                if Date().timeIntervalSince(createdAt) > Self.pendingRetention {
                     try? pending.remove(sourceId: sourceId)
                 }
                 continue
@@ -371,15 +418,33 @@ final class CaptureFiler {
             } else {
                 continue
             }
+            if workspace.vault.hasStagedCopy(of: sourceId) {
+                // Later words couldn't be merged yet (the vault's journal wasn't written, or that copy can't
+                // be read), so the copy in Notebook is older: it is never organized from it. After a week
+                // its card asks for a look instead, and it stops waiting.
+                guard Date().timeIntervalSince(createdAt) > Self.pendingRetention else { continue }
+                guard store.commitDurably({ store.recordCaptureProblem(record, problem: Self.unmergedProblem) }) != nil else { return }
+                try? pending.remove(sourceId: sourceId)
+                lockedStage.remove(sourceId: sourceId)
+                continue
+            }
             let language = CaptureLanguage(rawValue: record.localeIdentifier) ?? settings.language
-            guard let (outcome, organized) = await organizeLatest(
+            let outcome: OrganizeOutcome
+            let organized: Source
+            switch await organizeLatest(
                 source,
                 mode: record.mode,
                 preference: settings.organizer,
                 language: language,
                 now: record.createdAt
-            ) else {
+            ) {
+            case .organized(let o, let s):
+                (outcome, organized) = (o, s)
+            case .forgotten:
                 _ = dropForgotten(sourceId)
+                continue
+            case .superseded:
+                // Still changing: organized again at the next launch or unlock; the others go on.
                 continue
             }
             // The iPhone may have locked while the model was running.
@@ -452,14 +517,21 @@ final class CaptureFiler {
             return "The transcript isn't available. Unlock your iPhone, or check that it wasn't forgotten."
         }
         let language = CaptureLanguage(rawValue: record.localeIdentifier) ?? settings.language
-        guard let (outcome, organized) = await organizeLatest(
+        let outcome: OrganizeOutcome
+        let organized: Source
+        switch await organizeLatest(
             source,
             mode: record.mode,
             preference: preference,
             language: language,
             now: record.createdAt
-        ) else {
+        ) {
+        case .organized(let o, let s):
+            (outcome, organized) = (o, s)
+        case .forgotten:
             return "That transcript was forgotten, so nothing was filed."
+        case .superseded:
+            return "It changed in Notebook while it was being organized, so its items weren't changed. Try again."
         }
         guard store.isLoaded else { return "Your iPhone locked. Try again after unlocking." }
         switch outcome {

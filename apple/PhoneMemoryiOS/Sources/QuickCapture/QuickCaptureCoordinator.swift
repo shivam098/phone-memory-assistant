@@ -412,72 +412,29 @@ final class QuickCaptureCoordinator: ObservableObject {
         let result = await filer.save(source: source, record: record, language: language)
         var stored: CaptureRecord?
         var locked: LockedCaptureResult?
-        let outcome: CaptureActivityOutcome
         switch result {
-        case .filed(let r, let items, let reminders):
+        case .filed(let r, _, _):
             stored = r
             lastCaptureId = r.id
             if settings.haptics {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-            }
-            let store = filer.store
-            let shown = CaptureActivityOutcome.lines(for: items) { item in
-                item.kind == .task ? store.list(item.listId)?.title ?? "Inbox" : nil
-            }
-            outcome = CaptureActivityOutcome(
-                phase: .filed,
-                summary: CaptureRecord.summary(of: items),
-                heard: transcript,
-                lines: shown.lines,
-                moreCount: shown.more,
-                organizer: r.organizer?.shortLabel,
-                note: reminders.note
-            )
-            if let note = reminders.note {
-                banner = CaptureBanner(tone: .warning, text: note)
             }
         case .needsAttention(let r):
             stored = r
             lastCaptureId = r.id
-            outcome = CaptureActivityOutcome(
-                phase: .failed,
-                summary: "Saved · needs a look",
-                heard: transcript,
-                organizer: r.organizer?.shortLabel,
-                note: r.problem
-            )
-        case .filedWhileLocked(let result, let reminders):
+        case .filedWhileLocked(let result, _):
             locked = result
             if settings.haptics {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             }
-            let shown = CaptureActivityOutcome.lines(for: result.items) { result.listTitle(for: $0) }
-            let summary = CaptureRecord.summary(of: result.items)
-            outcome = CaptureActivityOutcome(
-                phase: result.items.isEmpty ? .failed : .filedWhileLocked,
-                summary: summary,
-                heard: transcript,
-                lines: shown.lines,
-                moreCount: shown.more,
-                organizer: result.record.organizer?.shortLabel,
-                note: reminders.note ?? (result.items.isEmpty ? result.record.problem : "Moves into your lists when you unlock.")
-            )
-            banner = CaptureBanner(
-                tone: reminders.note == nil ? .info : .warning,
-                text: "Filed while locked: \(summary). It moves into your lists when you unlock." + (reminders.note.map { " \($0)" } ?? "")
-            )
-        case .savedForLater(let note):
-            outcome = CaptureActivityOutcome(phase: .savedWhileLocked, heard: transcript, note: note)
-            banner = CaptureBanner(tone: .info, text: "Saved. It will be organized when you unlock your iPhone." + (note.map { " \($0)" } ?? ""))
-        case .forgotten:
-            // Forgotten in Notebook while it was being filed: its words aren't shown again.
-            outcome = CaptureActivityOutcome(phase: .failed, note: "Forgotten, so nothing was filed.")
-            banner = CaptureBanner(tone: .info, text: "You forgot this capture in Notebook, so nothing was filed.")
-        case .failed(let why):
-            outcome = CaptureActivityOutcome(phase: .failed, heard: transcript, note: why)
-            banner = CaptureBanner(tone: .error, text: why)
+        case .savedForLater, .forgotten, .failed:
+            break
         }
-        liveActivity.finish(outcome, endedAt: endedAt)
+        let shown = Self.presentation(of: result, heard: transcript, store: filer.store)
+        if let shownBanner = shown.banner {
+            banner = shownBanner
+        }
+        liveActivity.finish(shown.outcome, endedAt: endedAt)
         if let failure, banner == nil {
             banner = CaptureBanner(tone: .warning, text: "Transcription stopped early (\(failure)). What was heard was saved.")
         }
@@ -486,6 +443,73 @@ final class QuickCaptureCoordinator: ObservableObject {
         await DebugHooks.dumpCaptureState(filer: filer, liveActivity: liveActivity)
         #endif
         finishIdle()
+    }
+
+    /// What a capture's filing shows: the banner in the app (nil keeps the current one) and the Live
+    /// Activity's last state.
+    static func presentation(
+        of result: CaptureFilingResult,
+        heard transcript: String,
+        store: OrganizerStore
+    ) -> (banner: CaptureBanner?, outcome: CaptureActivityOutcome) {
+        switch result {
+        case .filed(let r, let items, let reminders):
+            let shown = CaptureActivityOutcome.lines(for: items) { item in
+                item.kind == .task ? store.list(item.listId)?.title ?? "Inbox" : nil
+            }
+            let outcome = CaptureActivityOutcome(
+                phase: .filed,
+                summary: CaptureRecord.summary(of: items),
+                heard: transcript,
+                lines: shown.lines,
+                moreCount: shown.more,
+                organizer: r.organizer?.shortLabel,
+                note: reminders.note
+            )
+            return (reminders.note.map { CaptureBanner(tone: .warning, text: $0) }, outcome)
+        case .needsAttention(let r):
+            let outcome = CaptureActivityOutcome(
+                phase: .failed,
+                summary: "Saved · needs a look",
+                heard: transcript,
+                organizer: r.organizer?.shortLabel,
+                note: r.problem
+            )
+            return (nil, outcome)
+        case .filedWhileLocked(let result, let reminders):
+            let shown = CaptureActivityOutcome.lines(for: result.items) { result.listTitle(for: $0) }
+            let summary = CaptureRecord.summary(of: result.items)
+            let outcome = CaptureActivityOutcome(
+                phase: result.items.isEmpty ? .failed : .filedWhileLocked,
+                summary: summary,
+                heard: transcript,
+                lines: shown.lines,
+                moreCount: shown.more,
+                organizer: result.record.organizer?.shortLabel,
+                note: reminders.note ?? (result.items.isEmpty ? result.record.problem : "Moves into your lists when you unlock.")
+            )
+            let banner = CaptureBanner(
+                tone: reminders.note == nil ? .info : .warning,
+                text: "Filed while locked: \(summary). It moves into your lists when you unlock." + (reminders.note.map { " \($0)" } ?? "")
+            )
+            return (banner, outcome)
+        case .savedForLater(let note):
+            return (
+                CaptureBanner(tone: .info, text: "Saved. It will be organized when you unlock your iPhone." + (note.map { " \($0)" } ?? "")),
+                CaptureActivityOutcome(phase: .savedWhileLocked, heard: transcript, note: note)
+            )
+        case .forgotten:
+            // Forgotten in Notebook while it was being filed: its words aren't shown again.
+            return (
+                CaptureBanner(tone: .info, text: "You forgot this capture in Notebook, so nothing was filed."),
+                CaptureActivityOutcome(phase: .failed, note: "Forgotten, so nothing was filed.")
+            )
+        case .failed(let why):
+            return (
+                CaptureBanner(tone: .error, text: why),
+                CaptureActivityOutcome(phase: .failed, heard: transcript, note: why)
+            )
+        }
     }
 
     private func finishIdle() {

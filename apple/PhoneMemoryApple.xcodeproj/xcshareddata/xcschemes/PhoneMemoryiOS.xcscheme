@@ -44,6 +44,17 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "083564787904F9D35A53D12E"
+               BuildableName = "PhoneMemoryiOSTests.xctest"
+               BlueprintName = "PhoneMemoryiOSTests"
+               ReferencedContainer = "container:PhoneMemoryApple.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "C10F840A05E6CB763B0F757D"
                BuildableName = "PhoneMemoryiOSUITests.xctest"
                BlueprintName = "PhoneMemoryiOSUITests"
