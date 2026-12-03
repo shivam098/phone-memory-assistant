@@ -34,6 +34,7 @@ targets:
     dependencies:
       - package: MemoryCore
         product: MemoryCore
+    scheme: {}
 
   PhoneMemoryiOS:
     type: application
@@ -84,6 +85,9 @@ targets:
       - package: MemoryCore
         product: MemoryCore
       - target: PhoneMemoryWidgets
+    scheme:
+      testTargets:
+        - PhoneMemoryiOSUITests
 
   # The only app extension (free Personal Teams get 10 App IDs per 7 days):
   # the "Capture thought" control, Home Screen and Lock Screen widgets, and the Live Activity.
@@ -119,3 +123,18 @@ targets:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG WIDGET_EXTENSION
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: WIDGET_EXTENSION
+
+  # Simulator-only screenshot tour; not embedded in the app and never needed on a device.
+  PhoneMemoryiOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: PhoneMemoryiOSUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.ios.uitests
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: PhoneMemoryiOS

@@ -37,6 +37,7 @@
 		CDEA2CD56CD3824123B94DDB /* SharedCaptureState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CCB5385C37E21CA9D7F293B /* SharedCaptureState.swift */; };
 		CEB40443B8F70F63FDF2D46A /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0422BA0503AC4E743E27E1CC /* AppServices.swift */; };
 		CF7774038D98BA43CE6AB17F /* SpeechModelSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = F291BA3525A22266B7C07827 /* SpeechModelSetup.swift */; };
+		D3D2DD9AB7A6DEB9C92C5DC7 /* ScreenshotTourTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A798C7BD9AC65419ABEE23BA /* ScreenshotTourTests.swift */; };
 		D57B2EF1C0FCA17FED8EC0D5 /* CaptureControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1596FE280E7DC39D63C55D9D /* CaptureControls.swift */; };
 		D919D93F88175C75F0F1BB84 /* CaptureIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B08DE1FB39444D70A41075E0 /* CaptureIntents.swift */; };
 		DD33E83AB67F64498539F858 /* MoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F4581ED01C6C851D47DB540 /* MoreView.swift */; };
@@ -45,6 +46,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		A83C9CF5AC6DBC81B67B6EE1 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2B37CD8581528BB156F7A86D /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C39EF16856D3BF357F1F70BC;
+			remoteInfo = PhoneMemoryiOS;
+		};
 		C6BF14CFE5C2B74257D56D4E /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 2B37CD8581528BB156F7A86D /* Project object */;
@@ -79,6 +87,7 @@
 		204006C09211F438DF5C47BF /* SpeakView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeakView.swift; sourceTree = "<group>"; };
 		204CF28B46685AD44B1249D5 /* CaptureLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureLiveActivityWidget.swift; sourceTree = "<group>"; };
 		248991075AF951BFC2D0168F /* HomeAndLockScreenWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAndLockScreenWidgets.swift; sourceTree = "<group>"; };
+		298AFA61045D0BAA0474AE1B /* PhoneMemoryiOSUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PhoneMemoryiOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		2BA621513212AA6A7E4640B8 /* PhoneMemoryWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = PhoneMemoryWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		2CCB5385C37E21CA9D7F293B /* SharedCaptureState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedCaptureState.swift; sourceTree = "<group>"; };
 		5B964CD4ED22C5CA25D84472 /* PhoneMemoryiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMemoryiOSApp.swift; sourceTree = "<group>"; };
@@ -90,6 +99,7 @@
 		9069078389130DE2D9E330C7 /* CaptureLiveActivityController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureLiveActivityController.swift; sourceTree = "<group>"; };
 		96F03E0A3E04749EAABEC8CB /* CaptureOrganizerRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureOrganizerRunner.swift; sourceTree = "<group>"; };
 		A685CBCC262AFDCCC987CBAD /* CaptureSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureSettings.swift; sourceTree = "<group>"; };
+		A798C7BD9AC65419ABEE23BA /* ScreenshotTourTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotTourTests.swift; sourceTree = "<group>"; };
 		B044A8A6858CB682BC48DD50 /* LiveSpeechEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveSpeechEngines.swift; sourceTree = "<group>"; };
 		B08DE1FB39444D70A41075E0 /* CaptureIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureIntents.swift; sourceTree = "<group>"; };
 		C7E4AAA37E1306BD6116B4EE /* JustCapturedCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JustCapturedCard.swift; sourceTree = "<group>"; };
@@ -141,6 +151,7 @@
 			isa = PBXGroup;
 			children = (
 				E45A43DD6B7901486791FDCF /* Packages */,
+				D318378B1DAA5027D74B725D /* PhoneMemoryiOSUITests */,
 				CA717AE701A360426B3672FC /* Shared */,
 				08E656435D1FFDF4EF9D8FDA /* Sources */,
 				F4468D895BACCDE2E7C3DE01 /* Sources */,
@@ -191,10 +202,19 @@
 			path = PhoneMemoryiOS/Shared;
 			sourceTree = "<group>";
 		};
+		D318378B1DAA5027D74B725D /* PhoneMemoryiOSUITests */ = {
+			isa = PBXGroup;
+			children = (
+				A798C7BD9AC65419ABEE23BA /* ScreenshotTourTests.swift */,
+			);
+			path = PhoneMemoryiOSUITests;
+			sourceTree = "<group>";
+		};
 		E35D8473F1ADDFA40B8BD836 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				0AF6EBAE4A90FF5F18EA7253 /* PhoneMemoryiOS.app */,
+				298AFA61045D0BAA0474AE1B /* PhoneMemoryiOSUITests.xctest */,
 				ED1F391B1BDF8871A7D763A8 /* PhoneMemoryMac.app */,
 				2BA621513212AA6A7E4640B8 /* PhoneMemoryWidgets.appex */,
 			);
@@ -270,6 +290,24 @@
 			productReference = ED1F391B1BDF8871A7D763A8 /* PhoneMemoryMac.app */;
 			productType = "com.apple.product-type.application";
 		};
+		C10F840A05E6CB763B0F757D /* PhoneMemoryiOSUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 628343ECB84D9FA4A3873A70 /* Build configuration list for PBXNativeTarget "PhoneMemoryiOSUITests" */;
+			buildPhases = (
+				BF618A4699603F00DBFD8FB6 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				6F5E81A2EFE926CB5B29A3DE /* PBXTargetDependency */,
+			);
+			name = PhoneMemoryiOSUITests;
+			packageProductDependencies = (
+			);
+			productName = PhoneMemoryiOSUITests;
+			productReference = 298AFA61045D0BAA0474AE1B /* PhoneMemoryiOSUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		C39EF16856D3BF357F1F70BC /* PhoneMemoryiOS */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 8C030EA44364206CE5430051 /* Build configuration list for PBXNativeTarget "PhoneMemoryiOS" */;
@@ -300,6 +338,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
+					C10F840A05E6CB763B0F757D = {
+						TestTargetID = C39EF16856D3BF357F1F70BC;
+					};
 				};
 			};
 			buildConfigurationList = 830B18DAD5954795E7BDAD09 /* Build configuration list for PBXProject "PhoneMemoryApple" */;
@@ -322,6 +363,7 @@
 				BE46AA96F6DA7C1781E4D715 /* PhoneMemoryMac */,
 				C39EF16856D3BF357F1F70BC /* PhoneMemoryiOS */,
 				4FFC08CC208181780B256502 /* PhoneMemoryWidgets */,
+				C10F840A05E6CB763B0F757D /* PhoneMemoryiOSUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -366,6 +408,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BF618A4699603F00DBFD8FB6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D3D2DD9AB7A6DEB9C92C5DC7 /* ScreenshotTourTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		C4B576100B60259700B2F059 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -383,6 +433,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		6F5E81A2EFE926CB5B29A3DE /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C39EF16856D3BF357F1F70BC /* PhoneMemoryiOS */;
+			targetProxy = A83C9CF5AC6DBC81B67B6EE1 /* PBXContainerItemProxy */;
+		};
 		A71E8B79FF131D7020052B07 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 4FFC08CC208181780B256502 /* PhoneMemoryWidgets */;
@@ -409,6 +464,24 @@
 				SDKROOT = macosx;
 			};
 			name = Debug;
+		};
+		60BB5A821C606638E82BB9D1 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.phonememory.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = PhoneMemoryiOS;
+			};
+			name = Release;
 		};
 		A08CD08A9B685A61797A87E6 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -483,6 +556,24 @@
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG WIDGET_EXTENSION";
 				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		B77E151A1A80E7709759FB4E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.phonememory.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = PhoneMemoryiOS;
 			};
 			name = Debug;
 		};
@@ -629,6 +720,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		628343ECB84D9FA4A3873A70 /* Build configuration list for PBXNativeTarget "PhoneMemoryiOSUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B77E151A1A80E7709759FB4E /* Debug */,
+				60BB5A821C606638E82BB9D1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		830B18DAD5954795E7BDAD09 /* Build configuration list for PBXProject "PhoneMemoryApple" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

@@ -44,7 +44,8 @@ Start here for coding agents and new contributors on any machine.
     - the app side is in `apple/PhoneMemoryiOS/Sources/QuickCapture` and
       `Views`, plus `Shared` (compiled into the app and the widget);
     - the `PhoneMemoryWidgets` extension holds the controls, widgets and Live
-      Activity.
+      Activity;
+    - `PhoneMemoryiOSUITests` is a Simulator screenshot tour.
   - Also present: `docs/` and `tools/fetch-models.mjs`.
 - **Planned layout:** `windows/` (Step 5: .NET 10 / WinUI 3 passing
   `spec/fixtures/`). Keep `:core` and `:app` at their paths.

@@ -49,8 +49,8 @@ and BYOK `CloudProvider` (`Offline Only`, egress badges, zero silent fallback,
 and separate `offline` default vs `cloud` Android flavors). `spec/fixtures/`
 provides shared conformance vectors run by both `:core` and `apple/MemoryCore`,
 and `apple/` includes `MemoryCore`, `PhoneMemoryMac` and `PhoneMemoryiOS`
-(with [speak to organize](#speak-to-organize) and the `PhoneMemoryWidgets`
-extension).
+(with [speak to organize](#speak-to-organize), the `PhoneMemoryWidgets`
+extension and a Simulator UI-test tour).
 Nothing has been validated on a physical handset yet (neither the OnePlus 8T nor
 a physical iPhone has been attached). All-day capture, overnight transcription,
 battery use, signed macOS distribution checks and R1 language and insight
@@ -560,7 +560,9 @@ scheduled then.
 26.5:
 
 - **Tests.** Unit tests in `apple/MemoryCore` cover the rules organizer, date
-  parsing, the verifier, the store and locked staging.
+  parsing, the verifier, the store and locked staging. A UI test tour drives
+  every screen, the widget and control galleries, Spotlight, a simulated locked
+  capture and a kill before unlock.
 - **Speech input.** The Simulator can't run Apple's on-device speech models,
   so a DEBUG-only launch argument replays transcripts produced on the Mac host
   by the same recognizer code.

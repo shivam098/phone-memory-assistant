@@ -130,6 +130,8 @@ xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryiOS -des
 ```
 
 The Xcode project is generated from `apple/project.yml` (`cd apple && xcodegen`).
+`PhoneMemoryiOSUITests` is a Simulator screenshot tour, not a device test; the
+header of `ScreenshotTourTests.swift` lists its inputs.
 
 ## Try speak to organize (iPhone)
 
