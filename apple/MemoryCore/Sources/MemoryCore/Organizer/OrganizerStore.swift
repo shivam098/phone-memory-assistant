@@ -1,0 +1,903 @@
+import Foundation
+import Combine
+
+/// Encrypted store for lists, organized items and capture records (`docs/product-spec.md` §17.5).
+///
+/// Ported from AI Note Taker's task store, with its data-loss flaws fixed:
+/// - a file that can't be read is never reseeded or overwritten; saving stays blocked until you choose
+///   Retry or "Keep a copy and start fresh";
+/// - lists can be renamed and deleted (items move to the Inbox or are deleted with the list);
+/// - completing a task completes its subtasks;
+/// - edits are saved after a short pause (and on `flush()`), not on every keystroke.
+@MainActor
+public final class OrganizerStore: ObservableObject {
+    public enum LoadState: Equatable, Sendable {
+        case notLoaded
+        case loaded
+        /// Protected data is unavailable (iPhone locked). Nothing is read or written.
+        case locked
+        /// The file exists but can't be opened. It is left untouched and saving is blocked.
+        case unreadable(String)
+    }
+
+    public struct Counts: Codable, Equatable, Sendable {
+        public var laterOpen = 0
+        public var tasksOpen = 0
+        public var dueToday = 0
+        public var remindersUpcoming = 0
+        public var justCaptured = 0
+
+        public init() {}
+    }
+
+    public static let fileName = "organizer.enc"
+    public static let keyAccount = "organizer.master.key"
+    static let aad = Data("organizer-v1".utf8)
+    public static let undoLimit = 20
+    public static let captureHistoryLimit = 300
+    static let listPalette = ["#7C6FF0", "#34C759", "#0A84FF", "#FF9F0A", "#FF375F", "#64D2FF", "#BF5AF2", "#FFD60A"]
+
+    @Published public private(set) var document = OrganizerDocument.empty
+    @Published public private(set) var state: LoadState = .notLoaded
+    @Published public private(set) var canUndo = false
+    @Published public private(set) var lastSaveError: String?
+
+    public let directory: URL
+    public var fileURL: URL { directory.appendingPathComponent(Self.fileName) }
+    /// Called after every change while loaded (reminder reconciliation, widget snapshot).
+    public var onChange: ((OrganizerDocument) -> Void)?
+
+    private let keyStore: KeyMaterialStore
+    private let saveDelay: TimeInterval
+    private let clock: @Sendable () -> Date
+    private var keyData: Data?
+    private var saveTask: Task<Void, Never>?
+    private var undoStack: [OrganizerDocument] = []
+    public private(set) var hasUnsavedChanges = false
+
+    public init(
+        directory: URL,
+        keyStore: KeyMaterialStore,
+        saveDelay: TimeInterval = 0.6,
+        clock: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.directory = directory
+        self.keyStore = keyStore
+        self.saveDelay = saveDelay
+        self.clock = clock
+    }
+
+    public var isLoaded: Bool { state == .loaded }
+
+    // MARK: - Loading
+
+    /// Opens the file, or seeds default lists when there is no file yet. Never writes over an existing file.
+    public func load() {
+        saveTask?.cancel()
+        saveTask = nil
+        hasUnsavedChanges = false
+        clearUndo()
+        do {
+            try ProtectedFileSystem.prepareDirectory(directory)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                keyData = try existingOrNewKey()
+                document = OrganizerDocument.seeded(now: clock())
+                state = .loaded
+                hasUnsavedChanges = true
+                flush()
+                notify()
+                return
+            }
+            guard let key = try keyStore.loadKey(account: Self.keyAccount, tier: .vaultUnlockedOnly) else {
+                becomeUnreadable("The key for your organized items is missing on this iPhone, so the file can’t be opened.")
+                return
+            }
+            let raw: Data
+            do {
+                raw = try Data(contentsOf: fileURL)
+            } catch {
+                if Self.isProtectedDataError(error) {
+                    becomeLocked()
+                } else {
+                    becomeUnreadable("The organized items file couldn’t be read (\(error.localizedDescription)).")
+                }
+                return
+            }
+            guard let plain = try? AesGcmBox.open(raw, keyData: key, aad: Self.aad) else {
+                becomeUnreadable("The organized items file failed its integrity check.")
+                return
+            }
+            guard let decoded = try? JSONDecoder().decode(OrganizerDocument.self, from: plain) else {
+                becomeUnreadable("The organized items file is damaged or in a format this version can’t read.")
+                return
+            }
+            guard decoded.schemaVersion <= OrganizerDocument.currentSchemaVersion else {
+                becomeUnreadable("The organized items file was written by a newer version of Phone Memory.")
+                return
+            }
+            keyData = key
+            document = Self.repaired(decoded, now: clock())
+            state = .loaded
+            notify()
+        } catch VaultError.locked {
+            becomeLocked()
+        } catch {
+            becomeUnreadable("The organized items couldn’t be opened (\(error.localizedDescription)).")
+        }
+    }
+
+    /// Loads again if the store isn't open (after unlock, or Retry).
+    public func loadIfNeeded() {
+        if state != .loaded { load() }
+    }
+
+    /// Saves pending edits, then drops decrypted content from memory (iPhone is about to lock).
+    public func lock() {
+        flush()
+        saveTask?.cancel()
+        saveTask = nil
+        keyData = nil
+        document = .empty
+        clearUndo()
+        state = .locked
+    }
+
+    /// Moves the unreadable file aside (never deletes it) and starts with fresh default lists.
+    @discardableResult
+    public func keepCopyAndStartFresh() -> URL? {
+        guard case .unreadable = state else { return nil }
+        let fm = FileManager.default
+        var moved: URL?
+        if fm.fileExists(atPath: fileURL.path) {
+            let stamp = Self.stampFormatter.string(from: clock())
+            var target = directory.appendingPathComponent("organizer-unreadable-\(stamp).enc")
+            var n = 1
+            while fm.fileExists(atPath: target.path) {
+                n += 1
+                target = directory.appendingPathComponent("organizer-unreadable-\(stamp)-\(n).enc")
+            }
+            do {
+                try fm.moveItem(at: fileURL, to: target)
+                moved = target
+            } catch {
+                lastSaveError = "Couldn’t move the unreadable file aside: \(error.localizedDescription)"
+                return nil
+            }
+        }
+        load()
+        return moved
+    }
+
+    private func existingOrNewKey() throws -> Data {
+        if let key = try keyStore.loadKey(account: Self.keyAccount, tier: .vaultUnlockedOnly) {
+            return key
+        }
+        let created = AesGcmBox.generateKeyData()
+        try keyStore.saveKey(created, account: Self.keyAccount, tier: .vaultUnlockedOnly)
+        return created
+    }
+
+    private func becomeLocked() {
+        keyData = nil
+        document = .empty
+        state = .locked
+    }
+
+    private func becomeUnreadable(_ reason: String) {
+        keyData = nil
+        document = .empty
+        state = .unreadable(reason)
+    }
+
+    static func isProtectedDataError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && ns.code == NSFileReadNoPermissionError { return true }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError,
+           underlying.domain == NSPOSIXErrorDomain, underlying.code == Int(EPERM) {
+            return true
+        }
+        return false
+    }
+
+    private static let stampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f
+    }()
+
+    /// Fixes references a damaged-but-decodable file might contain, without dropping user content.
+    static func repaired(_ doc: OrganizerDocument, now: Date) -> OrganizerDocument {
+        var d = doc
+        if d.inboxListId == nil {
+            d.lists.insert(TaskListInfo(title: "Inbox", emoji: "📥", colorHex: "#7C6FF0", isSystem: true, createdAt: now), at: 0)
+        }
+        let listIds = Set(d.lists.map(\.id))
+        let itemIds = Set(d.items.map(\.id))
+        let inbox = d.inboxListId
+        for i in d.items.indices {
+            if d.items[i].kind == .task, d.items[i].listId.map({ !listIds.contains($0) }) ?? true {
+                d.items[i].listId = inbox
+            }
+            if let p = d.items[i].parentId, !itemIds.contains(p) || p == d.items[i].id {
+                d.items[i].parentId = nil
+            }
+        }
+        return d
+    }
+
+    // MARK: - Saving
+
+    /// Writes pending changes now (called when the app goes to the background).
+    public func flush() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard hasUnsavedChanges, state == .loaded, let key = keyData else { return }
+        do {
+            let data = try JSONEncoder().encode(document)
+            let sealed = try AesGcmBox.seal(data, keyData: key, aad: Self.aad)
+            try ProtectedFileSystem.writeProtected(sealed, to: fileURL, protection: .classAComplete)
+            hasUnsavedChanges = false
+            lastSaveError = nil
+        } catch {
+            lastSaveError = "Couldn’t save your organized items: \(error.localizedDescription)"
+        }
+    }
+
+    private func scheduleSave() {
+        hasUnsavedChanges = true
+        saveTask?.cancel()
+        guard saveDelay > 0 else {
+            flush()
+            return
+        }
+        let nanos = UInt64(saveDelay * 1_000_000_000)
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            self?.flush()
+        }
+    }
+
+    private func notify() {
+        guard state == .loaded else { return }
+        onChange?(document)
+    }
+
+    /// Applies one change. Returns `false` (and changes nothing) unless the store is open.
+    @discardableResult
+    private func mutate(undoable: Bool = true, _ body: (inout OrganizerDocument) -> Bool) -> Bool {
+        guard state == .loaded else { return false }
+        var next = document
+        guard body(&next), next != document else { return false }
+        if undoable {
+            undoStack.append(document)
+            if undoStack.count > Self.undoLimit {
+                undoStack.removeFirst(undoStack.count - Self.undoLimit)
+            }
+            canUndo = true
+        }
+        document = next
+        scheduleSave()
+        notify()
+        return true
+    }
+
+    public func undo() {
+        guard state == .loaded, let previous = undoStack.popLast() else { return }
+        document = previous
+        canUndo = !undoStack.isEmpty
+        scheduleSave()
+        notify()
+    }
+
+    private func clearUndo() {
+        undoStack.removeAll()
+        canUndo = false
+    }
+
+    // MARK: - Queries
+
+    public var lists: [TaskListInfo] { document.lists }
+    public var inboxListId: UUID? { document.inboxListId }
+
+    public func list(_ id: UUID?) -> TaskListInfo? {
+        guard let id else { return nil }
+        return document.lists.first { $0.id == id }
+    }
+
+    public func item(_ id: UUID) -> OrganizedItem? {
+        document.items.first { $0.id == id }
+    }
+
+    public func children(of id: UUID) -> [OrganizedItem] {
+        document.items.filter { $0.parentId == id }.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// Top-level items of a kind: open first (by due date, then newest), then done.
+    public func items(kind: OrganizedItemKind, includeDone: Bool = true) -> [OrganizedItem] {
+        Self.sorted(document.items.filter { $0.kind == kind && $0.parentId == nil && (includeDone || !$0.isDone) })
+    }
+
+    public func tasks(inList listId: UUID, includeDone: Bool = true) -> [OrganizedItem] {
+        let isInbox = listId == document.inboxListId
+        return Self.sorted(document.items.filter {
+            $0.kind == .task && $0.parentId == nil && ($0.listId == listId || (isInbox && $0.listId == nil))
+                && (includeDone || !$0.isDone)
+        })
+    }
+
+    public func openTaskCount(inList listId: UUID) -> Int {
+        tasks(inList: listId, includeDone: false).count
+    }
+
+    static func sorted(_ items: [OrganizedItem]) -> [OrganizedItem] {
+        items.sorted { a, b in
+            if a.isDone != b.isDone { return !a.isDone }
+            switch (a.dueDate, b.dueDate) {
+            case let (x?, y?) where x != y: return x < y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return a.createdAt > b.createdAt
+            }
+        }
+    }
+
+    public var captures: [CaptureRecord] { document.captures }
+
+    public func capture(_ id: UUID) -> CaptureRecord? {
+        document.captures.first { $0.id == id }
+    }
+
+    /// Items still present for a capture, in the order they were filed.
+    public func items(forCapture id: UUID) -> [OrganizedItem] {
+        guard let record = capture(id) else { return [] }
+        return record.itemIds.compactMap { item($0) }
+    }
+
+    /// Captures shown in the "Just captured" inbox.
+    public var justCaptured: [CaptureRecord] {
+        document.captures.filter { !$0.reviewed && $0.status != .forgotten }
+    }
+
+    public func counts(now: Date = Date(), calendar: Calendar = .current) -> Counts {
+        var c = Counts()
+        for item in document.items where !item.isDone && item.parentId == nil {
+            switch item.kind {
+            case .later: c.laterOpen += 1
+            case .task:
+                c.tasksOpen += 1
+                if let due = item.dueDate, calendar.isDate(due, inSameDayAs: now) || due < now { c.dueToday += 1 }
+            case .reminder:
+                if let at = item.remindAt, at > now { c.remindersUpcoming += 1 }
+            case .note: break
+            }
+        }
+        c.justCaptured = justCaptured.count
+        return c
+    }
+
+    // MARK: - Lists
+
+    @discardableResult
+    public func addList(title: String, emoji: String = "📝", colorHex: String? = nil) -> UUID? {
+        let name = Self.cleanName(title)
+        guard !name.isEmpty else { return nil }
+        let list = TaskListInfo(
+            title: name,
+            emoji: emoji.isEmpty ? "📝" : emoji,
+            colorHex: colorHex ?? Self.listPalette[document.lists.count % Self.listPalette.count],
+            createdAt: clock()
+        )
+        return mutate { doc in
+            doc.lists.append(list)
+            return true
+        } ? list.id : nil
+    }
+
+    @discardableResult
+    public func renameList(id: UUID, title: String, emoji: String? = nil) -> Bool {
+        let name = Self.cleanName(title)
+        guard !name.isEmpty else { return false }
+        return mutate { doc in
+            guard let i = doc.lists.firstIndex(where: { $0.id == id }) else { return false }
+            doc.lists[i].title = name
+            if let emoji, !emoji.isEmpty { doc.lists[i].emoji = emoji }
+            return true
+        }
+    }
+
+    /// Deletes a list. Its tasks move to the Inbox (`keepItems`) or are deleted with their subtasks.
+    /// The Inbox can't be deleted.
+    @discardableResult
+    public func deleteList(id: UUID, keepItems: Bool) -> Bool {
+        mutate { doc in
+            guard let list = doc.lists.first(where: { $0.id == id }), !list.isSystem else { return false }
+            let inbox = doc.inboxListId
+            if keepItems {
+                for i in doc.items.indices where doc.items[i].listId == id {
+                    doc.items[i].listId = inbox
+                }
+            } else {
+                let roots = doc.items.filter { $0.listId == id }.map(\.id)
+                let doomed = Self.withDescendants(roots, in: doc)
+                doc.items.removeAll { doomed.contains($0.id) }
+            }
+            doc.lists.removeAll { $0.id == id }
+            return true
+        }
+    }
+
+    static func cleanName(_ s: String) -> String {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(t.prefix(60))
+    }
+
+    // MARK: - Items
+
+    @discardableResult
+    public func addItem(
+        kind: OrganizedItemKind,
+        title: String,
+        listId: UUID? = nil,
+        parentId: UUID? = nil,
+        notes: String = "",
+        dueDate: Date? = nil,
+        dueHasTime: Bool = false
+    ) -> UUID? {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        let now = clock()
+        var newId: UUID?
+        let ok = mutate { doc in
+            var effectiveKind = kind
+            var list: UUID?
+            if let parentId {
+                guard let parent = doc.items.first(where: { $0.id == parentId }) else { return false }
+                effectiveKind = .task
+                list = parent.listId
+            } else if kind == .task {
+                list = listId.flatMap { id in doc.lists.contains(where: { $0.id == id }) ? id : nil } ?? doc.inboxListId
+            }
+            let item = OrganizedItem(
+                kind: effectiveKind,
+                listId: list,
+                parentId: parentId,
+                title: name,
+                notes: notes,
+                dueDate: effectiveKind == .note ? nil : dueDate,
+                dueHasTime: effectiveKind == .note ? false : dueHasTime,
+                remindAt: effectiveKind == .reminder && dueHasTime ? dueDate : nil,
+                createdAt: now,
+                userEdited: true,
+                createdBy: .manual
+            )
+            doc.items.append(item)
+            newId = item.id
+            return true
+        }
+        return ok ? newId : nil
+    }
+
+    @discardableResult
+    public func addSubtask(to parentId: UUID, title: String) -> UUID? {
+        addItem(kind: .task, title: title, parentId: parentId)
+    }
+
+    /// Edits an item (title, notes, …). Empty titles are rejected. Marks the item as edited by you.
+    @discardableResult
+    public func updateItem(_ id: UUID, _ body: (inout OrganizedItem) -> Void) -> Bool {
+        let now = clock()
+        return mutate { doc in
+            guard let i = doc.items.firstIndex(where: { $0.id == id }) else { return false }
+            var item = doc.items[i]
+            body(&item)
+            item.title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !item.title.isEmpty, item != doc.items[i] else { return false }
+            item.id = id
+            item.userEdited = true
+            item.updatedAt = now
+            doc.items[i] = item
+            return true
+        }
+    }
+
+    /// Completing an item completes all of its subtasks; reopening one reopens its parents.
+    @discardableResult
+    public func setDone(_ id: UUID, _ done: Bool) -> Bool {
+        let now = clock()
+        return mutate { doc in
+            guard let index = doc.items.firstIndex(where: { $0.id == id }) else { return false }
+            if done {
+                for target in Self.withDescendants([id], in: doc) {
+                    guard let i = doc.items.firstIndex(where: { $0.id == target }), !doc.items[i].isDone else { continue }
+                    doc.items[i].isDone = true
+                    doc.items[i].completedAt = now
+                    doc.items[i].updatedAt = now
+                }
+            } else {
+                var cursor: UUID? = doc.items[index].id
+                var guardCount = 0
+                while let current = cursor, let i = doc.items.firstIndex(where: { $0.id == current }), guardCount < 64 {
+                    if doc.items[i].isDone {
+                        doc.items[i].isDone = false
+                        doc.items[i].completedAt = nil
+                        doc.items[i].updatedAt = now
+                    }
+                    cursor = doc.items[i].parentId
+                    guardCount += 1
+                }
+            }
+            return true
+        }
+    }
+
+    @discardableResult
+    public func toggleDone(_ id: UUID) -> Bool {
+        guard let item = item(id) else { return false }
+        return setDone(id, !item.isDone)
+    }
+
+    /// Deletes an item and its subtasks.
+    @discardableResult
+    public func deleteItem(_ id: UUID) -> Bool {
+        mutate { doc in
+            let doomed = Self.withDescendants([id], in: doc)
+            guard !doomed.isEmpty, doc.items.contains(where: { $0.id == id }) else { return false }
+            doc.items.removeAll { doomed.contains($0.id) }
+            return true
+        }
+    }
+
+    /// Changes what an item is (and, for tasks, its list). Subtasks follow their parent's list.
+    @discardableResult
+    public func refile(_ id: UUID, to kind: OrganizedItemKind, listId: UUID? = nil) -> Bool {
+        let now = clock()
+        return mutate { doc in
+            guard let i = doc.items.firstIndex(where: { $0.id == id }) else { return false }
+            var item = doc.items[i]
+            item.kind = kind
+            switch kind {
+            case .task:
+                let requested = listId.flatMap { l in doc.lists.contains(where: { $0.id == l }) ? l : nil }
+                item.listId = requested ?? item.listId.flatMap { l in doc.lists.contains(where: { $0.id == l }) ? l : nil } ?? doc.inboxListId
+                item.remindAt = nil
+            case .reminder:
+                item.listId = nil
+                item.remindAt = item.dueHasTime ? item.dueDate : nil
+            case .later:
+                item.listId = nil
+                item.remindAt = nil
+            case .note:
+                item.listId = nil
+                item.dueDate = nil
+                item.dueHasTime = false
+                item.remindAt = nil
+            }
+            item.userEdited = true
+            item.updatedAt = now
+            doc.items[i] = item
+            let newList = item.listId
+            for child in Self.withDescendants([id], in: doc) where child != id {
+                if let c = doc.items.firstIndex(where: { $0.id == child }) { doc.items[c].listId = newList }
+            }
+            return true
+        }
+    }
+
+    /// Sets or clears the due date. For reminders a time also sets when the notification fires.
+    @discardableResult
+    public func setDue(_ id: UUID, date: Date?, hasTime: Bool) -> Bool {
+        updateItem(id) { item in
+            item.dueDate = date
+            item.dueHasTime = date == nil ? false : hasTime
+            if item.kind == .reminder {
+                item.remindAt = (date != nil && hasTime) ? date : nil
+            }
+        }
+    }
+
+    static func withDescendants(_ roots: [UUID], in doc: OrganizerDocument) -> Set<UUID> {
+        var result = Set<UUID>()
+        var queue = roots
+        var childrenByParent: [UUID: [UUID]] = [:]
+        for item in doc.items {
+            if let p = item.parentId { childrenByParent[p, default: []].append(item.id) }
+        }
+        while let next = queue.popLast() {
+            guard result.insert(next).inserted else { continue }
+            queue.append(contentsOf: childrenByParent[next] ?? [])
+        }
+        return result
+    }
+
+    // MARK: - Captures
+
+    /// Files an organizer's output for a capture whose transcript is `source`.
+    @discardableResult
+    public func applyCapture(_ record: CaptureRecord, output: OrganizerOutput, source: Source) -> CaptureRecord? {
+        var stored: CaptureRecord?
+        let ok = mutate { doc in
+            var r = record
+            r.organizer = output.engine
+            r.itemIds = Self.makeItems(output, captureId: r.id, source: source, now: clock(), into: &doc)
+            r.droppedSuggestions = output.dropped
+            if r.itemIds.isEmpty {
+                r.status = .needsAttention
+                r.problem = r.problem ?? "Nothing to file was found in what you said. The transcript is saved."
+            } else {
+                r.status = .organized
+                r.problem = nil
+            }
+            doc.captures.removeAll { $0.id == r.id }
+            doc.captures.insert(r, at: 0)
+            Self.trimHistory(&doc)
+            stored = r
+            return true
+        }
+        return ok ? stored : nil
+    }
+
+    /// Keeps a capture whose organizing failed: the transcript is saved and the card offers next steps.
+    @discardableResult
+    public func recordCaptureProblem(_ record: CaptureRecord, problem: String) -> CaptureRecord? {
+        var r = record
+        r.status = .needsAttention
+        r.problem = problem
+        r.itemIds = []
+        let stored = r
+        return mutate { doc in
+            doc.captures.removeAll { $0.id == stored.id }
+            doc.captures.insert(stored, at: 0)
+            Self.trimHistory(&doc)
+            return true
+        } ? stored : nil
+    }
+
+    /// Removes everything a capture filed (the transcript stays in your Notebook).
+    @discardableResult
+    public func undoCapture(_ id: UUID) -> Bool {
+        mutate { doc in
+            guard let ci = doc.captures.firstIndex(where: { $0.id == id }) else { return false }
+            let doomed = Self.withDescendants(doc.captures[ci].itemIds, in: doc)
+            doc.items.removeAll { doomed.contains($0.id) }
+            doc.captures[ci].status = .undone
+            doc.captures[ci].itemIds = []
+            return true
+        }
+    }
+
+    /// Re-organizes a capture ("Organize with rules", "Try again"), replacing what it filed before.
+    @discardableResult
+    public func replaceCaptureItems(_ id: UUID, output: OrganizerOutput, source: Source, organizerReason: String) -> CaptureRecord? {
+        var stored: CaptureRecord?
+        let ok = mutate { doc in
+            guard let ci = doc.captures.firstIndex(where: { $0.id == id }) else { return false }
+            let doomed = Self.withDescendants(doc.captures[ci].itemIds, in: doc)
+            doc.items.removeAll { doomed.contains($0.id) }
+            var r = doc.captures[ci]
+            r.organizer = output.engine
+            r.organizerReason = organizerReason
+            r.itemIds = Self.makeItems(output, captureId: r.id, source: source, now: clock(), into: &doc)
+            r.droppedSuggestions = output.dropped
+            r.reviewed = false
+            if r.itemIds.isEmpty {
+                r.status = .needsAttention
+                r.problem = "Nothing to file was found in what you said. The transcript is saved."
+            } else {
+                r.status = .organized
+                r.problem = nil
+            }
+            doc.captures[ci] = r
+            stored = r
+            return true
+        }
+        return ok ? stored : nil
+    }
+
+    @discardableResult
+    public func markReviewed(_ id: UUID) -> Bool {
+        mutate(undoable: false) { doc in
+            guard let ci = doc.captures.firstIndex(where: { $0.id == id }), !doc.captures[ci].reviewed else { return false }
+            doc.captures[ci].reviewed = true
+            return true
+        }
+    }
+
+    @discardableResult
+    public func markAllReviewed() -> Bool {
+        mutate(undoable: false) { doc in
+            var changed = false
+            for i in doc.captures.indices where !doc.captures[i].reviewed {
+                doc.captures[i].reviewed = true
+                changed = true
+            }
+            return changed
+        }
+    }
+
+    /// The transcript was forgotten: items nobody touched go with it; items you edited, completed or
+    /// added subtasks to stay, without their citation. Undo history is cleared so nothing comes back.
+    public func handleSourceForgotten(_ sourceId: UUID) {
+        guard state == .loaded else { return }
+        mutate(undoable: false) { doc in
+            let captureIds = Set(doc.captures.filter { $0.sourceId == sourceId }.map(\.id))
+            let parents = Set(doc.items.compactMap(\.parentId))
+            var doomed = Set<UUID>()
+            for i in doc.items.indices {
+                let item = doc.items[i]
+                let fromSource = item.evidence?.source == sourceId || item.captureId.map(captureIds.contains) == true
+                guard fromSource else { continue }
+                if item.userEdited || item.isDone || parents.contains(item.id) {
+                    doc.items[i].evidence = nil
+                    doc.items[i].evidenceForgotten = true
+                    doc.items[i].reason = nil
+                } else {
+                    doomed.insert(item.id)
+                }
+            }
+            doc.items.removeAll { doomed.contains($0.id) }
+            for ci in doc.captures.indices where doc.captures[ci].sourceId == sourceId {
+                doc.captures[ci].status = .forgotten
+                doc.captures[ci].itemIds.removeAll { doomed.contains($0) }
+                doc.captures[ci].droppedSuggestions = []
+                doc.captures[ci].problem = nil
+                doc.captures[ci].reviewed = true
+            }
+            return true
+        }
+        clearUndo()
+        flush()
+    }
+
+    /// The transcript was corrected: citations move to the same words in the new text, or to the whole
+    /// corrected transcript when those words were changed.
+    public func handleSourceCorrected(old: Source, new: Source) {
+        guard state == .loaded else { return }
+        mutate(undoable: false) { doc in
+            var changed = false
+            for i in doc.items.indices {
+                guard let span = doc.items[i].evidence, span.source == new.id, span.revision != new.revision,
+                      let segment = new.segments.first(where: { $0.id == span.segment }) else { continue }
+                let quote = span.resolve(in: old)
+                let newCount = segment.text.unicodeScalars.count
+                var replacement = EvidenceSpan(source: new.id, revision: new.revision, segment: segment.id, from: 0, until: newCount)
+                if let quote, let r = Self.closestOccurrence(of: quote, in: segment.text, near: span.from) {
+                    replacement.from = r.lowerBound
+                    replacement.until = r.upperBound
+                }
+                if newCount > 0 {
+                    doc.items[i].evidence = replacement
+                    changed = true
+                }
+            }
+            return changed
+        }
+        clearUndo()
+    }
+
+    static func closestOccurrence(of needle: String, in haystack: String, near offset: Int) -> Range<Int>? {
+        let h = haystack.unicodeScalars.map { $0.properties.lowercaseMapping }
+        let n = needle.unicodeScalars.map { $0.properties.lowercaseMapping }
+        guard !n.isEmpty, n.count <= h.count else { return nil }
+        var best: Range<Int>?
+        candidates: for start in 0...(h.count - n.count) {
+            for k in 0..<n.count where h[start + k] != n[k] { continue candidates }
+            if let current = best, abs(start - offset) >= abs(current.lowerBound - offset) { continue }
+            best = start..<(start + n.count)
+        }
+        return best
+    }
+
+    private static func trimHistory(_ doc: inout OrganizerDocument) {
+        guard doc.captures.count > captureHistoryLimit else { return }
+        // Drop the oldest reviewed records first; items themselves are never dropped here.
+        var excess = doc.captures.count - captureHistoryLimit
+        var i = doc.captures.count - 1
+        while excess > 0 && i >= 0 {
+            if doc.captures[i].reviewed {
+                doc.captures.remove(at: i)
+                excess -= 1
+            }
+            i -= 1
+        }
+    }
+
+    private static func makeItems(
+        _ output: OrganizerOutput,
+        captureId: UUID,
+        source: Source,
+        now: Date,
+        into doc: inout OrganizerDocument
+    ) -> [UUID] {
+        let segment = source.segments.first
+        let segmentLength = segment?.text.unicodeScalars.count ?? 0
+        var ids: [UUID] = []
+        for c in output.candidates {
+            var listId: UUID?
+            if c.kind == .task {
+                if let name = c.listName, !cleanName(name).isEmpty {
+                    if let existing = ListNameMatcher.match(name, in: doc.lists) {
+                        listId = existing.id
+                    } else {
+                        let created = TaskListInfo(
+                            title: cleanName(name),
+                            emoji: "📝",
+                            colorHex: listPalette[doc.lists.count % listPalette.count],
+                            createdAt: now
+                        )
+                        doc.lists.append(created)
+                        listId = created.id
+                    }
+                } else {
+                    listId = doc.inboxListId
+                }
+            }
+            var evidence: EvidenceSpan?
+            if let segment, c.evidenceRange.lowerBound >= 0, c.evidenceRange.upperBound <= segmentLength, !c.evidenceRange.isEmpty {
+                evidence = EvidenceSpan(
+                    source: source.id,
+                    revision: source.revision,
+                    segment: segment.id,
+                    from: c.evidenceRange.lowerBound,
+                    until: c.evidenceRange.upperBound
+                )
+            }
+            let item = OrganizedItem(
+                kind: c.kind,
+                listId: listId,
+                title: c.title,
+                notes: c.notes,
+                dueDate: c.dueDate,
+                dueHasTime: c.dueHasTime,
+                remindAt: c.kind == .reminder ? c.remindAt : nil,
+                createdAt: now,
+                captureId: captureId,
+                evidence: evidence,
+                createdBy: output.engine,
+                reason: c.reason
+            )
+            doc.items.append(item)
+            ids.append(item.id)
+        }
+        return ids
+    }
+}
+
+/// Content-free list of captures sealed while locked (or while the organized items file couldn't be
+/// opened), organized after unlock. Class C so it can be written while the iPhone is locked.
+public struct PendingQuickCaptureQueue: Sendable {
+    public let fileURL: URL
+
+    public init(directory: URL) {
+        self.fileURL = directory.appendingPathComponent("quick-capture.pending.json")
+    }
+
+    public func all() -> [PendingQuickCapture] {
+        guard let data = try? Data(contentsOf: fileURL),
+              let items = try? JSONDecoder().decode([PendingQuickCapture].self, from: data) else { return [] }
+        return items.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    public func append(_ pending: PendingQuickCapture) throws {
+        var items = all().filter { $0.sourceId != pending.sourceId }
+        items.append(pending)
+        try write(items)
+    }
+
+    public func remove(sourceId: UUID) throws {
+        let items = all()
+        let remaining = items.filter { $0.sourceId != sourceId }
+        guard remaining.count != items.count else { return }
+        try write(remaining)
+    }
+
+    private func write(_ items: [PendingQuickCapture]) throws {
+        if items.isEmpty {
+            try? FileManager.default.removeItem(at: fileURL)
+            return
+        }
+        let data = try JSONEncoder().encode(items)
+        try ProtectedFileSystem.writeProtected(data, to: fileURL, protection: .classCUntilFirstUserAuth)
+    }
+}

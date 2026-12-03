@@ -1,0 +1,352 @@
+import Foundation
+import XCTest
+@testable import MemoryCore
+
+@MainActor
+final class OrganizerStoreTests: XCTestCase {
+    private var directories: [URL] = []
+
+    override func tearDown() async throws {
+        for dir in directories { try? FileManager.default.removeItem(at: dir) }
+        directories = []
+        try await super.tearDown()
+    }
+
+    private func makeDirectory() -> URL {
+        let dir = OrganizerFixture.scratchDirectory("organizer")
+        directories.append(dir)
+        return dir
+    }
+
+    private func makeStore(_ dir: URL, keys: KeyMaterialStore, saveDelay: TimeInterval = 0) -> OrganizerStore {
+        OrganizerStore(directory: dir, keyStore: keys, saveDelay: saveDelay, clock: { OrganizerFixture.now })
+    }
+
+    private func decryptFile(_ store: OrganizerStore, keys: KeyMaterialStore) throws -> OrganizerDocument {
+        let key = try XCTUnwrap(try keys.loadKey(account: OrganizerStore.keyAccount, tier: .vaultUnlockedOnly))
+        let raw = try Data(contentsOf: store.fileURL)
+        let plain = try AesGcmBox.open(raw, keyData: key, aad: Data("organizer-v1".utf8))
+        return try JSONDecoder().decode(OrganizerDocument.self, from: plain)
+    }
+
+    private func spokenSource(_ text: String) -> Source {
+        Source.quickCapture(createdAt: OrganizerFixture.now, text: text, producer: "test-asr", durationMs: 3000)
+    }
+
+    private func record(for source: Source) -> CaptureRecord {
+        CaptureRecord(
+            sourceId: source.id,
+            createdAt: OrganizerFixture.now,
+            durationMs: 3000,
+            localeIdentifier: "en-IN",
+            speechEngine: "Test",
+            mode: .organize,
+            trigger: "Test",
+            organizer: nil,
+            organizerReason: "Rules only"
+        )
+    }
+
+    func testFirstLoadSeedsListsAndWritesAnEncryptedFile() throws {
+        let dir = makeDirectory()
+        let keys = InMemoryKeyMaterialStore()
+        let store = makeStore(dir, keys: keys)
+        store.load()
+        XCTAssertEqual(store.state, .loaded)
+        XCTAssertEqual(store.lists.map(\.title), ["Inbox", "Personal", "Work", "Groceries"])
+        XCTAssertTrue(store.document.items.isEmpty, "no sample tasks")
+        XCTAssertEqual(try decryptFile(store, keys: keys), store.document)
+    }
+
+    func testUnreadableFileIsNeverOverwritten() throws {
+        let dir = makeDirectory()
+        let keys = InMemoryKeyMaterialStore()
+        let first = makeStore(dir, keys: keys)
+        first.load()
+        first.addItem(kind: .task, title: "Keep me")
+        first.flush()
+
+        let garbage = Data("not an organizer file".utf8)
+        try garbage.write(to: first.fileURL)
+
+        let store = makeStore(dir, keys: keys)
+        store.load()
+        guard case .unreadable = store.state else { return XCTFail("expected unreadable, got \(store.state)") }
+        XCTAssertNil(store.addList(title: "Should not save"))
+        XCTAssertNil(store.addItem(kind: .note, title: "Should not save"))
+        store.flush()
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), garbage, "file left untouched")
+
+        // Keep a copy and start fresh: the bad file is moved aside, not deleted.
+        let moved = try XCTUnwrap(store.keepCopyAndStartFresh())
+        XCTAssertEqual(try Data(contentsOf: moved), garbage)
+        XCTAssertEqual(store.state, .loaded)
+        XCTAssertEqual(store.lists.count, 4)
+    }
+
+    func testMissingKeyDoesNotCreateANewOneOverAnExistingFile() throws {
+        let dir = makeDirectory()
+        let keys = InMemoryKeyMaterialStore()
+        let first = makeStore(dir, keys: keys)
+        first.load()
+        let before = try Data(contentsOf: first.fileURL)
+        try keys.deleteKey(account: OrganizerStore.keyAccount, tier: .vaultUnlockedOnly)
+
+        let store = makeStore(dir, keys: keys)
+        store.load()
+        guard case .unreadable = store.state else { return XCTFail("expected unreadable, got \(store.state)") }
+        XCTAssertNil(try keys.loadKey(account: OrganizerStore.keyAccount, tier: .vaultUnlockedOnly))
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), before)
+    }
+
+    func testLockedDeviceKeepsStoreClosedUntilUnlock() throws {
+        let dir = makeDirectory()
+        let keys = InMemoryKeyMaterialStore()
+        let store = makeStore(dir, keys: keys)
+        store.load()
+        store.addItem(kind: .later, title: "Read later")
+        store.lock()
+        XCTAssertEqual(store.state, .locked)
+        XCTAssertTrue(store.document.items.isEmpty, "nothing decrypted stays in memory")
+
+        keys.setDeviceLocked(true)
+        store.load()
+        XCTAssertEqual(store.state, .locked)
+        XCTAssertNil(store.addItem(kind: .note, title: "blocked"))
+
+        keys.setDeviceLocked(false)
+        store.loadIfNeeded()
+        XCTAssertEqual(store.state, .loaded)
+        XCTAssertEqual(store.items(kind: .later).map(\.title), ["Read later"])
+    }
+
+    func testSavesAreDebouncedNotPerKeystroke() async throws {
+        let dir = makeDirectory()
+        let keys = InMemoryKeyMaterialStore()
+        let store = makeStore(dir, keys: keys, saveDelay: 30)
+        store.load()
+        let id = try XCTUnwrap(store.addItem(kind: .note, title: "D"))
+        for title in ["Dr", "Dra", "Draf", "Draft"] {
+            store.updateItem(id) { $0.title = title }
+        }
+        XCTAssertTrue(store.hasUnsavedChanges)
+        XCTAssertTrue(try decryptFile(store, keys: keys).items.isEmpty, "not written yet")
+        store.flush()
+        XCTAssertEqual(try decryptFile(store, keys: keys).items.map(\.title), ["Draft"])
+    }
+
+    func testListsCanBeRenamedAndDeleted() throws {
+        let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
+        store.load()
+        let inbox = try XCTUnwrap(store.inboxListId)
+        let work = try XCTUnwrap(store.lists.first { $0.title == "Work" }).id
+        let groceries = try XCTUnwrap(store.lists.first { $0.title == "Groceries" }).id
+
+        XCTAssertTrue(store.renameList(id: work, title: "Office", emoji: "🏢"))
+        XCTAssertEqual(store.list(work)?.title, "Office")
+        XCTAssertFalse(store.renameList(id: work, title: "   "))
+
+        let report = try XCTUnwrap(store.addItem(kind: .task, title: "Send report", listId: work))
+        let milk = try XCTUnwrap(store.addItem(kind: .task, title: "Milk", listId: groceries))
+        let sub = try XCTUnwrap(store.addSubtask(to: milk, title: "Check fridge"))
+
+        XCTAssertFalse(store.deleteList(id: inbox, keepItems: true), "Inbox can't be deleted")
+        XCTAssertTrue(store.deleteList(id: work, keepItems: true))
+        XCTAssertEqual(store.item(report)?.listId, inbox)
+        XCTAssertTrue(store.deleteList(id: groceries, keepItems: false))
+        XCTAssertNil(store.item(milk))
+        XCTAssertNil(store.item(sub))
+        XCTAssertNil(store.list(groceries))
+    }
+
+    func testCompletingATaskCompletesItsSubtasks() throws {
+        let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
+        store.load()
+        let parent = try XCTUnwrap(store.addItem(kind: .task, title: "Plan trip"))
+        let child = try XCTUnwrap(store.addSubtask(to: parent, title: "Book hotel"))
+        let grandchild = try XCTUnwrap(store.addSubtask(to: child, title: "Compare prices"))
+        XCTAssertEqual(store.children(of: parent).map(\.id), [child])
+
+        XCTAssertTrue(store.setDone(parent, true))
+        XCTAssertEqual([parent, child, grandchild].map { store.item($0)?.isDone }, [true, true, true])
+
+        XCTAssertTrue(store.setDone(grandchild, false))
+        XCTAssertEqual([parent, child, grandchild].map { store.item($0)?.isDone }, [false, false, false])
+
+        XCTAssertTrue(store.deleteItem(parent))
+        XCTAssertTrue(store.document.items.isEmpty)
+    }
+
+    func testDueDatesRefileAndUndo() throws {
+        let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
+        store.load()
+        let id = try XCTUnwrap(store.addItem(kind: .task, title: "Call the bank"))
+        let five = OrganizerFixture.date(2025, 3, 13, 17)
+        XCTAssertTrue(store.setDue(id, date: five, hasTime: true))
+        XCTAssertTrue(store.refile(id, to: .reminder))
+        XCTAssertEqual(store.item(id)?.remindAt, five)
+        XCTAssertNil(store.item(id)?.listId)
+        XCTAssertTrue(store.refile(id, to: .note))
+        XCTAssertNil(store.item(id)?.dueDate)
+        XCTAssertNil(store.item(id)?.remindAt)
+
+        store.undo()
+        XCTAssertEqual(store.item(id)?.kind, .reminder)
+        store.undo()
+        XCTAssertEqual(store.item(id)?.kind, .task)
+        XCTAssertEqual(store.item(id)?.listId, store.inboxListId)
+    }
+
+    func testApplyAndUndoACapture() throws {
+        let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
+        store.load()
+        let text = "Remind me to call mom at 6. Add sunscreen and a hat to my packing list. Put batteries on grocery."
+        let source = spokenSource(text)
+        let output = RulesOrganizer(now: OrganizerFixture.now, calendar: OrganizerFixture.calendar)
+            .organize(text, listNames: store.lists.map(\.title))
+        let stored = try XCTUnwrap(store.applyCapture(record(for: source), output: output, source: source))
+        XCTAssertEqual(stored.status, .organized)
+        XCTAssertEqual(stored.organizer, .rules)
+        XCTAssertEqual(stored.egressBadge, "Offline")
+
+        let items = store.items(forCapture: stored.id)
+        XCTAssertEqual(items.map(\.title), ["Call mom", "Sunscreen", "Hat", "Batteries"])
+        XCTAssertEqual(items.first?.evidence?.resolve(in: source), "Remind me to call mom at 6")
+        let packing = try XCTUnwrap(store.lists.first { $0.title == "Packing" })
+        XCTAssertEqual(items[1].listId, packing.id)
+        XCTAssertEqual(items[3].listId, store.lists.first { $0.title == "Groceries" }?.id)
+        XCTAssertEqual(store.justCaptured.map(\.id), [stored.id])
+        XCTAssertEqual(store.counts(now: OrganizerFixture.now, calendar: OrganizerFixture.calendar).remindersUpcoming, 1)
+
+        XCTAssertTrue(store.undoCapture(stored.id))
+        XCTAssertTrue(store.items(forCapture: stored.id).isEmpty)
+        XCTAssertEqual(store.capture(stored.id)?.status, .undone)
+        XCTAssertTrue(store.document.items.isEmpty)
+    }
+
+    func testEmptyResultNeedsAttention() throws {
+        let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
+        store.load()
+        let source = spokenSource("um okay")
+        let stored = try XCTUnwrap(store.applyCapture(
+            record(for: source),
+            output: OrganizerOutput(engine: .appleIntelligence, candidates: [], dropped: ["Book flights"]),
+            source: source
+        ))
+        XCTAssertEqual(stored.status, .needsAttention)
+        XCTAssertNotNil(stored.problem)
+        XCTAssertEqual(stored.droppedSuggestions, ["Book flights"])
+
+        let rules = RulesOrganizer(now: OrganizerFixture.now, calendar: OrganizerFixture.calendar).organize("buy milk")
+        let redone = try XCTUnwrap(store.replaceCaptureItems(stored.id, output: rules, source: spokenSource("buy milk"), organizerReason: "You chose rules"))
+        XCTAssertEqual(redone.organizer, .rules)
+        XCTAssertEqual(redone.status, .organized)
+    }
+
+    func testForgettingTheTranscriptRemovesUntouchedItems() throws {
+        let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
+        store.load()
+        let text = "I need to buy milk. Add it to my stack. Also call the plumber."
+        let source = spokenSource(text)
+        let output = RulesOrganizer(now: OrganizerFixture.now, calendar: OrganizerFixture.calendar).organize(text)
+        let stored = try XCTUnwrap(store.applyCapture(record(for: source), output: output, source: source))
+        let items = store.items(forCapture: stored.id)
+        XCTAssertEqual(items.count, 2)
+        store.updateItem(items[1].id) { $0.title = "Call the plumber about the leak" }
+        XCTAssertTrue(store.canUndo)
+
+        store.handleSourceForgotten(source.id)
+        XCTAssertNil(store.item(items[0].id), "untouched item goes with the transcript")
+        let kept = try XCTUnwrap(store.item(items[1].id))
+        XCTAssertNil(kept.evidence)
+        XCTAssertTrue(kept.evidenceForgotten)
+        XCTAssertEqual(store.capture(stored.id)?.status, .forgotten)
+        XCTAssertFalse(store.canUndo, "undo can't bring forgotten content back")
+        XCTAssertTrue(store.justCaptured.isEmpty)
+    }
+
+    func testCorrectionMovesCitations() throws {
+        let store = makeStore(makeDirectory(), keys: InMemoryKeyMaterialStore())
+        store.load()
+        let text = "Remind me to call mom at 6. I need to buy milk."
+        let source = spokenSource(text)
+        let output = RulesOrganizer(now: OrganizerFixture.now, calendar: OrganizerFixture.calendar).organize(text)
+        let stored = try XCTUnwrap(store.applyCapture(record(for: source), output: output, source: source))
+
+        var corrected = source
+        corrected.revision += 1
+        corrected.segments[0].text = "Please remind me to call mom at 6. I need to buy oat milk."
+        store.handleSourceCorrected(old: source, new: corrected)
+        let items = store.items(forCapture: stored.id)
+        XCTAssertEqual(items[0].evidence?.resolve(in: corrected), "remind me to call mom at 6")
+        XCTAssertEqual(items[1].evidence?.resolve(in: corrected), corrected.segments[0].text, "changed words cite the whole transcript")
+    }
+
+    func testRoundTripThroughANewStore() throws {
+        let dir = makeDirectory()
+        let keys = InMemoryKeyMaterialStore()
+        let store = makeStore(dir, keys: keys)
+        store.load()
+        let listId = try XCTUnwrap(store.addList(title: "Trips", emoji: "✈️"))
+        let task = try XCTUnwrap(store.addItem(kind: .task, title: "Book cab", listId: listId, notes: "Airport, 6 am"))
+        store.addSubtask(to: task, title: "Check fare")
+        store.flush()
+
+        let reopened = makeStore(dir, keys: keys)
+        reopened.load()
+        XCTAssertEqual(reopened.document, store.document)
+        XCTAssertEqual(reopened.tasks(inList: listId).map(\.title), ["Book cab"])
+    }
+
+    func testPendingQueueIsContentFree() throws {
+        let dir = makeDirectory()
+        let queue = PendingQuickCaptureQueue(directory: dir)
+        let pending = PendingQuickCapture(
+            sourceId: UUID(),
+            createdAt: OrganizerFixture.now,
+            durationMs: 1200,
+            localeIdentifier: "hi-IN",
+            speechEngine: "SpeechAnalyzer",
+            mode: .laterStack,
+            trigger: "Action button"
+        )
+        try queue.append(pending)
+        try queue.append(pending)
+        XCTAssertEqual(queue.all(), [pending])
+        try queue.remove(sourceId: pending.sourceId)
+        XCTAssertTrue(queue.all().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: queue.fileURL.path))
+    }
+}
+
+@MainActor
+final class QuickCaptureWorkspaceTests: XCTestCase {
+    func testSavesWhileUnlockedAndStagesWhileLocked() throws {
+        let dir = OrganizerFixture.scratchDirectory("workspace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = InMemoryKeyMaterialStore()
+        let ws = try MemoryWorkspaceModel(
+            baseDirectoryURL: dir,
+            keyStore: keys,
+            credentialStore: InMemoryCredentialStore()
+        )
+        var forgotten: [UUID] = []
+        ws.onSourceForgotten = { forgotten.append($0) }
+
+        let first = Source.quickCapture(createdAt: Date(), text: "buy milk", producer: "test", durationMs: 900)
+        XCTAssertEqual(try ws.saveQuickCapture(first), .saved)
+        XCTAssertEqual(ws.sources.first { $0.id == first.id }?.origin, .quickCapture)
+
+        keys.setDeviceLocked(true)
+        ws.handleVaultLockTransition(locked: true)
+        let second = Source.quickCapture(createdAt: Date(), text: "call the bank", producer: "test", durationMs: 900)
+        XCTAssertEqual(try ws.saveQuickCapture(second), .stagedWhileLocked)
+
+        keys.setDeviceLocked(false)
+        ws.handleVaultLockTransition(locked: false)
+        XCTAssertNotNil(ws.sources.first { $0.id == second.id }, "merged after unlock")
+
+        try ws.forgetSource(id: first.id)
+        XCTAssertEqual(forgotten, [first.id])
+    }
+}

@@ -528,6 +528,40 @@ public final class MemoryWorkspaceModel: ObservableObject {
         refreshAll()
     }
 
+    /// Called after a source is forgotten (the organizer drops or un-cites what came from it).
+    public var onSourceForgotten: ((UUID) -> Void)?
+    /// Called with the source before and after a transcript correction (citations are re-anchored).
+    public var onSourceCorrected: ((Source, Source) -> Void)?
+
+    public enum QuickCaptureSaveResult: Equatable, Sendable {
+        case saved
+        /// Sealed to the vault's public key while protected data was unavailable; merged after unlock.
+        case stagedWhileLocked
+    }
+
+    /// Saves the transcript of a spoken thought (`docs/product-spec.md` §17.2). While the iPhone is locked
+    /// the source is sealed with the vault's public key and merged on the next unlock.
+    @discardableResult
+    public func saveQuickCapture(_ source: Source) throws -> QuickCaptureSaveResult {
+        let text = source.segments.map(\.text).joined(separator: "\n")
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw VaultError.corruptedRecord("There is no text to save.")
+        }
+        guard text.utf8.count <= kMaxTextBytes else { throw VaultError.corruptedRecord("Text must fit in 16 KiB.") }
+        if vault.isUnlocked {
+            do {
+                try vault.saveSource(source)
+                refreshAll()
+                return .saved
+            } catch VaultError.locked, VaultError.keyUnavailable {
+                // Protected data went away mid-save: fall through to sealed staging.
+            }
+        }
+        try vault.stageSourceWhileLocked(source)
+        refreshAll()
+        return sources.contains(where: { $0.id == source.id }) ? .saved : .stagedWhileLocked
+    }
+
     public func importFile(from url: URL, allowForgottenReimport: Bool = false) throws {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
@@ -769,9 +803,11 @@ public final class MemoryWorkspaceModel: ObservableObject {
     }
 
     public func correctSegment(sourceId: UUID, segmentId: UUID, newText: String) throws {
-        _ = try vault.correctSegment(sourceId: sourceId, segmentId: segmentId, newText: newText)
+        let before = sources.first(where: { $0.id == sourceId })
+        let corrected = try vault.correctSegment(sourceId: sourceId, segmentId: segmentId, newText: newText)
         coordinator.clearDerivedCaches()
         refreshAll()
+        if let before { onSourceCorrected?(before, corrected) }
         if let prev = lastAnswer {
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             let map = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
@@ -802,6 +838,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
         coordinator.clearDerivedCaches()
         lastAnswer = nil
         refreshAll()
+        onSourceForgotten?(id)
     }
 
     public func runSearch(query: String) {
