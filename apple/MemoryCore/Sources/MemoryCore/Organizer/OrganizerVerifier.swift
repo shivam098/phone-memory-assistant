@@ -23,8 +23,7 @@ public struct ModelProposal: Equatable, Sendable {
 /// Checks model suggestions against the transcript (`docs/product-spec.md`, Speech and organizers):
 /// - every item must quote words that were actually said (exact, then fuzzy clause match), otherwise it is
 ///   dropped and listed as "not filed";
-/// - dates are never taken from the model: only `SpokenDateParser` reads them, from the quoted words or a
-///   spoken `when` phrase;
+/// - dates come from the action clause, never the model; a spoken `when` can distinguish repeated quotes;
 /// - a list name must be one of your lists or have been said out loud;
 /// - a suggestion that only repeats a command ("add this to my stack", "remind me") isn't an item of its own;
 /// - spoken commands win: where the rules organizer hears "add this to my stack" or "remind me" for the same
@@ -48,8 +47,10 @@ public struct OrganizerVerifier: Sendable {
     ) -> OrganizerOutput {
         let scalars = Array(transcript.unicodeScalars)
         let tokens = SpokenTokenizer.tokenize(transcript)
-        let clauses = RulesOrganizer.clauses(tokens: tokens, scalars: scalars)
         let parser = SpokenDateParser(now: now, calendar: calendar)
+        let actions = RulesOrganizer.clauses(tokens: tokens, scalars: scalars, listNames: listNames, parser: parser).map { clause in
+            Action(range: clause.tokens, reading: parser.scan(tokens: tokens, in: clause.tokens))
+        }
         let context = RulesOrganizer.Context(scalars: scalars, tokens: tokens, parser: parser, listNames: listNames)
         let commands = mode == .laterStack ? [] : RulesOrganizer(now: now, calendar: calendar)
             .organize(transcript, mode: mode, listNames: listNames)
@@ -63,18 +64,23 @@ public struct OrganizerVerifier: Sendable {
                 if !shownTitle.isEmpty { dropped.append(shownTitle) }
                 continue
             }
-            guard var evidence = anchor(proposal, tokens: tokens, clauses: clauses) else {
+            guard var support = anchor(proposal, tokens: tokens, actions: actions) else {
                 dropped.append(shownTitle.isEmpty ? SpokenText.trimmed(proposal.quote) : shownTitle)
                 continue
             }
-            if Self.isOnlyCommand(evidence, tokens: tokens) {
+            if Self.isOnlyCommand(support.evidence, tokens: tokens) {
                 // The quote only says where something goes; keep it only if the title names what.
                 let titleTokens = SpokenTokenizer.tokenize(proposal.title)
-                guard !Self.isOnlyCommand(0..<titleTokens.count, tokens: titleTokens),
-                      let named = bestClause(for: titleTokens.map(\.key), tokens: tokens, clauses: clauses),
-                      !Self.isOnlyCommand(named, tokens: tokens) else { continue }
-                evidence = named
+                guard !Self.isOnlyCommand(0..<titleTokens.count, tokens: titleTokens) else { continue }
+                let named = bestClauses(for: titleTokens.map(\.key), tokens: tokens, actions: actions)
+                guard let match = select(named, for: proposal, tokens: tokens),
+                      !Self.isOnlyCommand(match.evidence, tokens: tokens) else {
+                    dropped.append(shownTitle)
+                    continue
+                }
+                support = match
             }
+            let evidence = support.evidence
             var kind: OrganizedItemKind = mode == .laterStack ? .later : proposal.kind
             var heardCommand: String?
             if kind == .task || kind == .note, let command = Self.spokenCommand(covering: evidence, tokens: tokens, commands: commands) {
@@ -82,12 +88,15 @@ public struct OrganizerVerifier: Sendable {
                 heardCommand = command.reason
             }
             let evidenceText = tokens.text(in: scalars, keeping: Array(evidence))
-            let scope = Self.scope(of: evidence, clauses: clauses)
-            let date = kind == .note ? nil : spokenDate(for: proposal, evidence: evidence, scope: scope, tokens: tokens, clauses: clauses, parser: parser)
+            if kind != .note, case .conflictingClocks = support.action.reading {
+                dropped.append(shownTitle.isEmpty ? SpokenText.trimmed(proposal.quote) : shownTitle)
+                continue
+            }
+            let date = kind == .note ? nil : support.action.reading.date
 
             // The title must be made of words said where the item was quoted; otherwise it is rebuilt from them.
             var title = shownTitle
-            if title.isEmpty || !Self.isGrounded(title, in: scope, tokens: tokens) {
+            if title.isEmpty || !Self.isGrounded(title, in: support.action.range, tokens: tokens) {
                 title = spokenTitle(kind: kind, evidence: evidence, date: date, context: context)
                 if title.isEmpty { title = SpokenText.trimmed(evidenceText) }
             }
@@ -131,13 +140,6 @@ public struct OrganizerVerifier: Sendable {
     }
 
     // MARK: - Titles
-
-    /// The quoted words plus the clauses they sit in: the only words a title or date may come from.
-    static func scope(of evidence: Range<Int>, clauses: [RulesOrganizer.Clause]) -> Range<Int> {
-        clauses.filter { $0.tokens.overlaps(evidence) }.reduce(evidence) { r, c in
-            min(r.lowerBound, c.tokens.lowerBound)..<max(r.upperBound, c.tokens.upperBound)
-        }
-    }
 
     /// True when every content word of `title` was said within `scope`, allowing other forms of a word
     /// ("calling" for "call", "plants" for "plant").
@@ -213,91 +215,78 @@ public struct OrganizerVerifier: Sendable {
 
     // MARK: - Anchoring
 
-    /// Token range in the transcript that supports the proposal, or `nil` when it can't be found.
-    func anchor(_ p: ModelProposal, tokens: [SpokenToken], clauses: [RulesOrganizer.Clause]) -> Range<Int>? {
+    private struct Action {
+        let range: Range<Int>
+        let reading: SpokenDateParser.Reading
+    }
+
+    private struct Anchor {
+        let evidence: Range<Int>
+        let action: Action
+    }
+
+    private func anchor(_ p: ModelProposal, tokens: [SpokenToken], actions: [Action]) -> Anchor? {
         let quoteKeys = SpokenTokenizer.tokenize(p.quote).map(\.key)
-        if !quoteKeys.isEmpty, let exact = Self.find(quoteKeys, in: tokens) {
-            return exact
-        }
-        if let fuzzy = bestClause(for: quoteKeys, tokens: tokens, clauses: clauses) {
-            return fuzzy
-        }
-        return bestClause(for: SpokenTokenizer.tokenize(p.title).map(\.key), tokens: tokens, clauses: clauses)
-    }
-
-    static func find(_ keys: [String], in tokens: [SpokenToken], within range: Range<Int>? = nil) -> Range<Int>? {
-        let r = range ?? 0..<tokens.count
-        guard !keys.isEmpty, keys.count <= r.count else { return nil }
-        var i = r.lowerBound
-        while i + keys.count <= r.upperBound {
-            var ok = true
-            for (offset, key) in keys.enumerated() where tokens[i + offset].key != key {
-                ok = false
-                break
+        let exact = Self.matches(quoteKeys, in: tokens, within: 0..<tokens.count)
+        if !exact.isEmpty {
+            // If the quote spans commands, only its part supporting the title can establish an action.
+            let anchors = exact.flatMap { evidence in
+                actions.compactMap { action -> Anchor? in
+                    let local = evidence.clamped(to: action.range)
+                    guard !local.isEmpty, local == evidence || Self.isGrounded(p.title, in: local, tokens: tokens) else { return nil }
+                    return Anchor(evidence: local, action: action)
+                }
             }
-            if ok { return i..<(i + keys.count) }
-            i += 1
+            return select(anchors, for: p, tokens: tokens)
         }
-        return nil
+        let fuzzy = bestClauses(for: quoteKeys, tokens: tokens, actions: actions)
+        if !fuzzy.isEmpty { return select(fuzzy, for: p, tokens: tokens) }
+        return select(bestClauses(for: SpokenTokenizer.tokenize(p.title).map(\.key), tokens: tokens, actions: actions),
+                      for: p, tokens: tokens)
     }
 
-    /// The clause sharing at least 60% of the content words, best overlap first.
-    private func bestClause(for keys: [String], tokens: [SpokenToken], clauses: [RulesOrganizer.Clause]) -> Range<Int>? {
+    private static func matches(_ keys: [String], in tokens: [SpokenToken], within range: Range<Int>) -> [Range<Int>] {
+        guard !keys.isEmpty, keys.count <= range.count else { return [] }
+        return (range.lowerBound...(range.upperBound - keys.count)).compactMap { start in
+            let match = start..<(start + keys.count)
+            return tokens[match].lazy.map(\.key).elementsEqual(keys) ? match : nil
+        }
+    }
+
+    /// Keep tied clauses: a transcript position or a proposal's position in the output isn't evidence.
+    private func bestClauses(for keys: [String], tokens: [SpokenToken], actions: [Action]) -> [Anchor] {
         let content = Set(keys).subtracting(OV.stopwords)
-        guard !content.isEmpty else { return nil }
-        var best: (score: Double, range: Range<Int>)?
-        for clause in clauses {
-            let clauseKeys = Set(clause.tokens.map { tokens[$0].key })
-            let score = Double(content.intersection(clauseKeys).count) / Double(content.count)
-            if score >= 0.6, best == nil || score > best!.score {
-                best = (score, clause.tokens)
+        guard !content.isEmpty else { return [] }
+        var best = 0
+        var matches: [Anchor] = []
+        for action in actions {
+            let overlap = content.intersection(tokens[action.range].map(\.key)).count
+            guard overlap * 5 >= content.count * 3, overlap >= best else { continue }
+            if overlap > best {
+                best = overlap
+                matches.removeAll()
+            }
+            matches.append(Anchor(evidence: action.range, action: action))
+        }
+        return matches
+    }
+
+    private func select(_ anchors: [Anchor], for p: ModelProposal, tokens: [SpokenToken]) -> Anchor? {
+        guard anchors.count > 1 else { return anchors.first }
+        let named = anchors.filter { Self.isGrounded(p.title, in: $0.action.range, tokens: tokens) }
+        let choices = named.isEmpty ? anchors : named
+        if choices.count == 1 { return choices[0] }
+        guard let when = p.when else { return nil }
+        let keys = SpokenTokenizer.tokenize(when).map(\.key)
+        let timed = choices.filter { choice in
+            Self.matches(keys, in: tokens, within: choice.action.range).contains { match in
+                match.allSatisfy(choice.action.reading.timeWords.contains)
             }
         }
-        return best?.range
+        return timed.count == 1 ? timed[0] : nil
     }
 
-    // MARK: - Dates and lists
-
-    private func spokenDate(
-        for p: ModelProposal,
-        evidence: Range<Int>,
-        scope: Range<Int>,
-        tokens: [SpokenToken],
-        clauses: [RulesOrganizer.Clause],
-        parser: SpokenDateParser
-    ) -> SpokenDate? {
-        // A repeat said around the quote ("every Monday at 9 am", quoted as "Monday at 9 am") isn't one date.
-        let repeating = parser.repeatingTokens(tokens, in: scope)
-        if let d = parser.parse(tokens: tokens, in: evidence) {
-            guard repeating.isDisjoint(with: d.tokenIndices) else { return nil }
-            // The quote may leave out part of the date ("Remind me tomorrow to call mom at 6 pm" quoted as
-            // "call mom at 6 pm"): the clause's reading wins when it includes every date word of the quote.
-            if let said = parser.parse(tokens: tokens, in: scope), Set(d.tokenIndices).isSubset(of: said.tokenIndices) {
-                return said
-            }
-            return d
-        }
-        // The quote may be narrower than what was said: also read the clause it sits in.
-        if let d = parser.parse(tokens: tokens, in: scope) { return d }
-        guard repeating.isEmpty else { return nil }
-        // A "when" phrase counts only if those exact words were spoken in the same sentence, read together
-        // with the clause they were said in.
-        if let when = p.when, !when.isEmpty,
-           let sentenceRange = sentence(containing: evidence.lowerBound, clauses: clauses),
-           let found = Self.find(SpokenTokenizer.tokenize(when).map(\.key), in: tokens, within: sentenceRange),
-           let d = parser.parse(tokens: tokens, in: Self.scope(of: found, clauses: clauses)),
-           !Set(d.tokenIndices).isDisjoint(with: found) {
-            return d
-        }
-        return nil
-    }
-
-    private func sentence(containing index: Int, clauses: [RulesOrganizer.Clause]) -> Range<Int>? {
-        guard let s = clauses.first(where: { $0.tokens.contains(index) })?.sentence else { return nil }
-        let inSentence = clauses.filter { $0.sentence == s }
-        guard let lo = inSentence.map(\.tokens.lowerBound).min(), let hi = inSentence.map(\.tokens.upperBound).max() else { return nil }
-        return lo..<hi
-    }
+    // MARK: - Lists
 
     private func verifiedListName(_ name: String, tokens: [SpokenToken], listNames: [String]) -> String? {
         let spokenKeys = ListNameMatcher.keys(name)

@@ -474,17 +474,19 @@ and control, and `phonememory://capture?mode=later`.
     dekhna" are never items of their own. If the rules organizer heard such a
     command over most of an item's words, the spoken command sets the item's
     kind (Later or Reminder), and the reason quotes what was heard.
-  - **Dates and times** come only from `SpokenDateParser`, run on the cited
-    words and then the clause around them. When the clause's reading includes
-    every date word of the quote, it wins, so a day said outside the quote
-    still counts ("Remind me tomorrow to call mom at 6 pm" quoted as "call mom
-    at 6 pm" is tomorrow at 6 pm). A repeat said around the quote ("every
-    Monday at 9 am" quoted as "Monday at 9 am") keeps the item undated. Notes
-    never get dates.
+  - **Dates and times** come only from `SpokenDateParser`, run on the whole
+    action clause containing the quote. "Remind me tomorrow to call mom at
+    6 pm" quoted as "call mom at 6 pm" is tomorrow at 6 pm. A time on a
+    different action never supplies a missing time, even in the same sentence.
+    Notes never get dates.
   - **Lists.** A list must already exist or be named in the transcript.
-  - **Duplicates.** A suggestion is merged into an earlier one only when their
-    quotes overlap and they have the same kind, title, list and time, so "take
-    a pill at 9 am" and "take a pill at 9 pm" stay two reminders.
+  - **Repeated words.** For a short quote such as "stretch" said twice, the
+    verifier checks each occurrence. A time phrase copied from one action can
+    distinguish it from the other ("tomorrow at 9 am" versus "tomorrow at
+    9 pm"). If the occurrence is still ambiguous, the suggestion is listed
+    under **Not filed**. Two competing clocks on one action ("at 9 am or at
+    9 pm") do not verify two occurrences: neither organizer schedules an alert.
+    Only overlapping evidence with the same kind, title, list and time is merged.
 
 ### Items and reminders
 
@@ -505,8 +507,9 @@ and control, and `phonememory://capture?mode=later`.
   - **Defaults:** a bare hour 1–7 means PM and 8–11 means AM. "Kal" means
     tomorrow. A time with no day that has already passed means tomorrow.
   - **Repeats:** a repeating phrase ("every Monday", "har roz", "रोज़") is not a
-    date. There are no repeating items yet, so the item stays undated rather
-    than getting one wrong date.
+    date. Whether the speaker says "every Monday at 9 am" or "at 9 am every
+    Monday", neither organizer sets a one-off date or alert. The item stays
+    undated; there are no repeating items yet.
 - **Reminders** are local notifications only.
   - **When:** they are scheduled as soon as the capture is organized, including
     on a locked iPhone. There is one per open reminder with a future time, up

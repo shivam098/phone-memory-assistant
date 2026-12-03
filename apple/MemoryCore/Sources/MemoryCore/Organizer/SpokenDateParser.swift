@@ -64,10 +64,33 @@ public struct SpokenDateParser: Sendable {
         var weekend = false
         var monthDay: (month: Int?, day: Int)?
         var time: ClockTime?
+        var conflictingClocks = false
         var dayPart: DayPart?
         var relativeSeconds: TimeInterval?
         var relativeDays: Int?
         var used: [Int] = []
+
+        mutating func record(_ clock: ClockTime) {
+            if let time, time != clock { conflictingClocks = true }
+            time = clock
+        }
+    }
+
+    enum Reading {
+        case undated, oneOff(SpokenDate), repeating(Set<Int>), conflictingClocks(Set<Int>)
+
+        var date: SpokenDate? {
+            if case let .oneOff(date) = self { return date }
+            return nil
+        }
+
+        var timeWords: Set<Int> {
+            switch self {
+            case .undated: []
+            case let .oneOff(date): Set(date.tokenIndices)
+            case let .repeating(words), let .conflictingClocks(words): words
+            }
+        }
     }
 
     /// Parses dates within `range` of `tokens` (token indices in the result refer to `tokens`).
@@ -78,26 +101,22 @@ public struct SpokenDateParser: Sendable {
     /// Indices of the tokens in `range` that say a repeating time ("every Monday at 9", "har roz"),
     /// which `parse` skips.
     public func repeatingTokens(_ tokens: [SpokenToken], in range: Range<Int>) -> Set<Int> {
-        scan(tokens: tokens, in: range).repeating
+        if case let .repeating(words) = scan(tokens: tokens, in: range) { return words }
+        return []
     }
 
-    private func scan(tokens: [SpokenToken], in range: Range<Int>) -> (date: SpokenDate?, repeating: Set<Int>) {
+    /// Organizers pass one action clause at a time: a repeat qualifies its clock in either word order.
+    func scan(tokens: [SpokenToken], in range: Range<Int>) -> Reading {
         var found = Found()
-        var repeatEnd: Int?
         var repeated = Set<Int>()
         var i = range.lowerBound
         while i < range.upperBound {
-            if let (end, apply) = matchAny(tokens, at: i, limit: range.upperBound) {
-                // "every Sunday", "har subah", "every Monday at 9": a repeating time isn't one date.
-                let afterRepeatWord = i > range.lowerBound && V.repeating.contains(tokens[i - 1].key)
-                let repeating = afterRepeatWord
-                    || repeatEnd.map { (min($0, i)..<i).allSatisfy { V.leadIns.contains(tokens[$0].key) } } == true
-                if repeating {
-                    repeated.formUnion((afterRepeatWord ? i - 1 : min(repeatEnd ?? i, i))..<end)
-                    repeatEnd = end
-                    i = end
-                    continue
-                }
+            if let end = recurrenceEnd(tokens, at: i, in: range, afterDate: found.used.last == i - 1) {
+                repeated.formUnion(i..<end)
+                i = end
+                continue
+            }
+            if let (end, apply) = matchAny(tokens, at: i, in: range) {
                 var start = i
                 while start - 1 >= range.lowerBound,
                       V.leadIns.contains(tokens[start - 1].key),
@@ -115,24 +134,43 @@ public struct SpokenDateParser: Sendable {
                 i += 1
             }
         }
-        guard !found.used.isEmpty, let date = resolve(found) else { return (nil, repeated) }
+        guard repeated.isEmpty else { return .repeating(repeated.union(found.used)) }
+        guard !found.conflictingClocks else { return .conflictingClocks(Set(found.used)) }
+        guard !found.used.isEmpty, let date = resolve(found) else { return .undated }
         let indices = Array(Set(found.used)).sorted()
-        return (SpokenDate(
+        return .oneOff(SpokenDate(
             date: date.date,
             hasTime: date.hasTime,
             tokenIndices: indices,
             ranges: indices.map { tokens[$0].range }
-        ), repeated)
+        ))
+    }
+
+    private func recurrenceEnd(_ t: [SpokenToken], at i: Int, in range: Range<Int>, afterDate: Bool) -> Int? {
+        let limit = range.upperBound
+        let next = i + 1
+        if V.frequencies.contains(t[i].key),
+           afterDate || next == limit || matchAny(t, at: next, in: range) != nil {
+            return next
+        }
+        guard V.repeatQuantifiers.contains(t[i].key), next < limit else { return nil }
+        let j = t[next].raw == "other" ? next + 1 : next
+        guard j < limit else { return nil }
+        let unit = number(t, j, limit)?.1 ?? j
+        if unit < limit, V.repeatUnits.contains(t[unit].key) { return unit + 1 }
+        if V.frequencies.contains(t[j].key) { return j + 1 }
+        return matchAny(t, at: j, in: range)?.0
     }
 
     private typealias Apply = (inout Found) -> Void
 
-    private func matchAny(_ t: [SpokenToken], at i: Int, limit: Int) -> (Int, Apply)? {
+    private func matchAny(_ t: [SpokenToken], at i: Int, in range: Range<Int>) -> (Int, Apply)? {
+        let limit = range.upperBound
         if let m = matchRelative(t, i, limit) { return m }
         if let m = matchDayWord(t, i, limit) { return m }
         if let m = matchWeekday(t, i, limit) { return m }
-        if let m = matchMonthDay(t, i, limit) { return m }
-        if let m = matchTime(t, i, limit) { return m }
+        if let m = matchMonthDay(t, i, range) { return m }
+        if let m = matchTime(t, i, range) { return m }
         if let m = matchDayPart(t, i, limit) { return m }
         return nil
     }
@@ -214,7 +252,7 @@ public struct SpokenDateParser: Sendable {
         if let end = V.endOfDay.longestMatch(in: t, at: i, limit: limit) {
             return (end, { f in
                 if f.dayOffset == nil { f.dayOffset = 0 }
-                if f.time == nil { f.time = ClockTime(hour: 18, minute: 0, meridiem: nil) }
+                f.record(ClockTime(hour: 18, minute: 0, meridiem: nil))
             })
         }
         return nil
@@ -237,7 +275,8 @@ public struct SpokenDateParser: Sendable {
     }
 
     // 15 march, 15th of march, march 15, on the 15th, 15 tarikh
-    private func matchMonthDay(_ t: [SpokenToken], _ i: Int, _ limit: Int) -> (Int, Apply)? {
+    private func matchMonthDay(_ t: [SpokenToken], _ i: Int, _ range: Range<Int>) -> (Int, Apply)? {
+        let limit = range.upperBound
         if let (day, end) = dayOfMonth(t, i, limit) {
             var j = end
             if j < limit, V.ofWords.contains(t[j].key) { j += 1 }
@@ -247,7 +286,7 @@ public struct SpokenDateParser: Sendable {
             if end < limit, V.tarikh.contains(t[end].key) {
                 return (end + 1, { f in if f.monthDay == nil { f.monthDay = (nil, day) } })
             }
-            if i > 0, V.theWords.contains(t[i - 1].key), t[i].raw.range(of: #"^\d{1,2}(st|nd|rd|th)$"#, options: .regularExpression) != nil {
+            if i > range.lowerBound, V.theWords.contains(t[i - 1].key), t[i].raw.range(of: #"^\d{1,2}(st|nd|rd|th)$"#, options: .regularExpression) != nil {
                 return (end, { f in if f.monthDay == nil { f.monthDay = (nil, day) } })
             }
         }
@@ -268,13 +307,14 @@ public struct SpokenDateParser: Sendable {
     }
 
     // at 5, 5 pm, 5:30, 17:00, five thirty pm, half past five, saade paanch baje, 9 baje, noon, midnight
-    private func matchTime(_ t: [SpokenToken], _ i: Int, _ limit: Int) -> (Int, Apply)? {
+    private func matchTime(_ t: [SpokenToken], _ i: Int, _ range: Range<Int>) -> (Int, Apply)? {
+        let limit = range.upperBound
         let k = t[i].key
         if V.noon.contains(k) {
-            return (i + 1, { f in if f.time == nil { f.time = ClockTime(hour: 12, minute: 0, meridiem: .pm) } })
+            return (i + 1, { $0.record(ClockTime(hour: 12, minute: 0, meridiem: .pm)) })
         }
         if V.midnight.contains(k) {
-            return (i + 1, { f in if f.time == nil { f.time = ClockTime(hour: 0, minute: 0, meridiem: .am, isMidnight: true) } })
+            return (i + 1, { $0.record(ClockTime(hour: 0, minute: 0, meridiem: .am, isMidnight: true)) })
         }
         var j = i
         let hasLead = V.timeLeads.contains(t[j].key)
@@ -306,7 +346,7 @@ public struct SpokenDateParser: Sendable {
                 }
                 if stop < limit, V.baje.contains(t[stop].key) { stop += 1 }
                 let time = ClockTime(hour: hour, minute: minute, meridiem: meridiem)
-                return (stop, { f in if f.time == nil { f.time = time } })
+                return (stop, { $0.record(time) })
             }
         }
         // Single-token clocks: 5pm, 5:30, 5:30pm, 17:00
@@ -321,7 +361,7 @@ public struct SpokenDateParser: Sendable {
             if time.hour > 23 || time.minute > 59 { return nil }
             if time.meridiem != nil && (time.hour < 1 || time.hour > 12) { return nil }
             let final = time
-            return (stop, { f in if f.time == nil { f.time = final } })
+            return (stop, { $0.record(final) })
         }
         // Spoken hour (+ optional minutes) with a marker
         guard let (hourValue, afterHour) = hourNumber(t, j, limit) else { return nil }
@@ -360,9 +400,9 @@ public struct SpokenDateParser: Sendable {
             if p < limit, V.dayParts[t[p].key] != nil { marked = true }
         }
         // "subah 9" / "evening 6": a day part right before the number.
-        if !marked, j > 0 {
+        if !marked, j > range.lowerBound {
             var p = j - 1
-            if p > 0, V.koWords.contains(t[p].key) { p -= 1 }
+            if p > range.lowerBound, V.koWords.contains(t[p].key) { p -= 1 }
             if V.dayParts[t[p].key] != nil || V.tonight.contains(t[p].key) { marked = true }
         }
         guard marked else { return nil }
@@ -371,7 +411,7 @@ public struct SpokenDateParser: Sendable {
         if minutesSpoken && hour > 12 && meridiem != nil { return nil }
         if hour == 24 { hour = 0 }
         let time = ClockTime(hour: hour, minute: minute, meridiem: meridiem)
-        return (stop, { f in if f.time == nil { f.time = time } })
+        return (stop, { $0.record(time) })
     }
 
     private func matchDayPart(_ t: [SpokenToken], _ i: Int, _ limit: Int) -> (Int, Apply)? {
@@ -689,6 +729,8 @@ enum V {
     static let leadIns = keys(["on", "at", "by", "for", "before", "around", "till", "until", "the", "this", "coming", "next", "in"])
     /// Postpositions that belong to a Hinglish date phrase ("kal tak", "shaam ko").
     static let trailers = keys(["ko", "tak", "को", "तक", "wala", "vala", "wali"])
-    /// Words that make the date after them repeat ("every Monday", "har subah", "roz shaam").
-    static let repeating = keys(["every", "each", "daily", "har", "हर", "roz", "rozana", "रोज़", "रोज", "रोज़ाना", "रोजाना"])
+    static let repeatQuantifiers = keys(["every", "each", "har", "हर"])
+    static let frequencies = keys(["daily", "weekly", "monthly", "yearly", "roz", "rozana", "रोज़", "रोज", "रोज़ाना", "रोजाना"])
+    static let repeatUnits = minuteUnits.union(hourUnits).union(dayUnits).union(weekUnits)
+        .union(keys(["month", "months", "year", "years", "weekday", "weekdays"]))
 }
