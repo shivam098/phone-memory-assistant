@@ -150,6 +150,11 @@ final class AppServices: ObservableObject {
             pendingCount = filer.pendingCount
             refreshSharedSnapshot()
         }
+        filer.onPendingProcessingChange = { [weak self] in
+            guard let self else { return }
+            isOrganizingPending = filer.isOrganizingPending
+            pendingCount = filer.pendingCount
+        }
         reminders.protectedItemIds = { [weak self] in
             self?.filer.protectedReminderIds ?? []
         }
@@ -248,14 +253,7 @@ final class AppServices: ObservableObject {
 
     /// Files captures said while the iPhone was locked, or left unfiled when the app was closed (spec: Locked capture).
     func processPendingCaptures() async {
-        guard workspace != nil, organizer.isLoaded, !isOrganizingPending else { return }
         pendingCount = filer.pendingCount
-        guard pendingCount > 0 else { return }
-        isOrganizingPending = true
-        defer {
-            isOrganizingPending = false
-            pendingCount = filer.pendingCount
-        }
         await filer.processPending()
     }
 

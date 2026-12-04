@@ -59,6 +59,12 @@ final class CaptureFiler {
     /// The capture being spoken or filed right now; pending work for it is left alone.
     private(set) var inFlightSourceId: UUID?
     private var inFlightQueued = false
+    private var releasedSealedIds = Set<UUID>()
+    private var fullPendingPassRequested = false
+    private(set) var isOrganizingPending = false {
+        didSet { onPendingProcessingChange?() }
+    }
+    var onPendingProcessingChange: (@MainActor () -> Void)?
     /// Transcripts forgotten while the app runs: filing already under way for them is dropped.
     private var forgottenSourceIds = Set<UUID>()
     /// How often a transcript corrected while it was being organized is organized again.
@@ -133,6 +139,11 @@ final class CaptureFiler {
         guard inFlightSourceId == sourceId else { return }
         inFlightSourceId = nil
         inFlightQueued = false
+        // Unlock may already have drained the queue, skipping this Stop while it owned the ID.
+        if store.isLoaded, lockedStage.contains(sourceId: sourceId) {
+            releasedSealedIds.insert(sourceId)
+            if !isOrganizingPending { Task { await drainPending() } }
+        }
     }
 
     /// Seals what has been heard so far, so the thought survives the app being closed (or iOS ending
@@ -319,7 +330,10 @@ final class CaptureFiler {
         source: Source,
         intentKept: Bool = true
     ) async -> CaptureFilingResult {
-        guard let stored = store.commitDurably({ store.applyCapture(record, output: output, source: source) }) else {
+        let committed = reminders.committingCapture {
+            store.commitDurably { store.applyCapture(record, output: output, source: source) }
+        }
+        guard let stored = committed else {
             return .failed(notFiledMessage(intentKept: intentKept))
         }
         try? pending.remove(sourceId: source.id)
@@ -329,7 +343,7 @@ final class CaptureFiler {
         }
         let items = store.items(forCapture: stored.id)
         let organizer = store
-        let reminderOutcome = await reminders.scheduleNow(
+        let reminderOutcome = await reminders.scheduleForDurableCapture(
             items,
             canAskPermission: UIApplication.shared.applicationState == .active,
             stillWanted: { id in organizer.item(id).map { $0.kind == .reminder && !$0.isDone } ?? false }
@@ -352,7 +366,7 @@ final class CaptureFiler {
         updated.reminderItemIds = result.items.filter { $0.kind == .reminder && $0.remindAt != nil }.map(\.id)
         // Recorded before scheduling, so reconciling at unlock never removes these notifications.
         try? pending.append(updated)
-        let reminderOutcome = await reminders.scheduleForSealedCapture(result.items)
+        let reminderOutcome = await reminders.scheduleForDurableCapture(result.items, canAskPermission: false)
         return .filedWhileLocked(result, reminders: reminderOutcome)
     }
 
@@ -379,11 +393,39 @@ final class CaptureFiler {
     /// locked is filed as it was (same items, so its reminders stay matched); the rest are organized
     /// now, with the date they were said so "tomorrow" keeps its meaning.
     func processPending() async {
-        guard let workspace, store.isLoaded else { return }
+        guard store.isLoaded, pendingCount > 0 else { return }
+        fullPendingPassRequested = true
+        await drainPending()
+    }
+
+    private func drainPending() async {
+        guard let workspace, store.isLoaded, !isOrganizingPending,
+              fullPendingPassRequested || !releasedSealedIds.isEmpty else { return }
+        isOrganizingPending = true
+        defer { isOrganizingPending = false }
+        // A release may arrive while another pending capture is being organized. Hand off only
+        // those released IDs; a write failure stays queued rather than spinning on it.
+        while store.isLoaded {
+            if !releasedSealedIds.isEmpty {
+                let ids = releasedSealedIds
+                releasedSealedIds.removeAll()
+                await filePending(in: workspace, only: ids)
+            } else if fullPendingPassRequested {
+                fullPendingPassRequested = false
+                await filePending(in: workspace)
+            } else {
+                break
+            }
+        }
+    }
+
+    private func filePending(in workspace: MemoryWorkspaceModel, only requested: Set<UUID>? = nil) async {
         let entries = pending.all()
         let staged = lockedStage.sourceIds()
         var seen = Set<UUID>()
-        let ids = (entries.map(\.sourceId) + staged).filter { seen.insert($0).inserted && $0 != inFlightSourceId }
+        let ids = (entries.map(\.sourceId) + staged).filter {
+            $0 != inFlightSourceId && (requested?.contains($0) ?? true) && seen.insert($0).inserted
+        }
         guard !ids.isEmpty else { return }
         if ids.contains(where: { id in !workspace.sources.contains { $0.id == id } || workspace.vault.hasStagedCopy(of: id) }) {
             // Merges transcripts sealed while locked, so each is filed from its latest copy.

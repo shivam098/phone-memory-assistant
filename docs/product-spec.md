@@ -632,6 +632,13 @@ unlock or a notification.
 - One capture runs at a time. A start request while the previous thought is
   still being organized starts nothing and says "Still filing your last
   thought. Press again in a moment."; the in-app button shows a spinner instead.
+  Once an unlocked filing is on disk, Stop waits at most three seconds for
+  reminder settings, permission and scheduling. If iOS hasn't replied, the
+  app confirms the filing, says "Reminder alerts aren't confirmed yet", and
+  accepts the next capture. An add that iOS rejects isn't reported as
+  scheduled either. A late request still checks the current reminder
+  time and ownership before and after adding: clearing a time or forgetting a
+  capture can't leave an obsolete notification pending.
 - The widget extension reads only a content-free snapshot (counts and capture
   state) from the App Group `group.dev.phonememory.ios`.
 - **Signing.** The app needs a paid Apple Developer Program team, because a
@@ -689,9 +696,12 @@ is closed before unlock:
    off Live Activities for Phone Memory hides it.
 7. **Filing at unlock.** At the next unlocked launch or foregrounding, the
    staged result is filed with the same item ids, so its reminders aren't
-   scheduled twice. A capture that was saved but not organized (the app closed
-   mid-organize) is organized then, with the time it was said, so "tomorrow"
-   keeps its meaning. Its reminders are scheduled at that point. So is a
+   scheduled twice. If unlock occurs while Stop still owns that capture, the
+   unlock pass skips it; releasing it for filing retries that sealed result
+   automatically, without a second unlock or tap. A capture that was saved but
+   not organized (the app closed mid-organize) is organized then, with the
+   time it was said, so "tomorrow" keeps its meaning. Its reminders are
+   scheduled at that point. So is a
    staged result whose words no longer match the vault's copy (a correction
    was kept at the merge): it is organized again from the vault's copy, and
    the reminders set while locked are replaced. While later words are still

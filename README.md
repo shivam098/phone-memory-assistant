@@ -185,11 +185,16 @@ it plus `Offline`.
    capture it showed. If that capture ended or the app relaunched, pressing
    the old Stop won't start listening or stop a newer thought. Running a
    capture shortcut (including from the Action button) still toggles.
+   Once your items are saved, a slow reminder service won't hold up the next
+   capture. If iOS hasn't replied within three seconds, Phone Memory confirms
+   the filing and says the alerts aren't confirmed yet.
 5. **Locked iPhone.** A capture from the Action button or a Lock Screen control
    is organized at once, and the app requests its reminder alerts immediately.
    The Live Activity confirms where the items will go when you unlock, even
    if alerts need permission or iOS hasn't confirmed them yet. Closing the
-   app before unlock doesn't lose the items.
+   app before unlock doesn't lose the items. If you unlock while Stop is
+   still finishing, the sealed items move into your lists automatically;
+   there's no need to unlock again or tap Organize.
    If you corrected the words in Notebook while speaking or while they were
    being organized, they can't be read while locked, so that capture is
    organized, and alerts, after you unlock. A saved correction counts even if

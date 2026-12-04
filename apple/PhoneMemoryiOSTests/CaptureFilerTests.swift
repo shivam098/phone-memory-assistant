@@ -361,9 +361,147 @@ final class CaptureFilerTests: XCTestCase {
         XCTAssertEqual(h.center.authorizationRequests, 0)
     }
 
+    func testFiledCaptureConfirmsWhileSettingsWaitAndClearedTimeIsNotAlerted() async throws {
+        try await checkUnlockedConfirmation(pauseAdd: false, forget: false)
+    }
+
+    func testFailedReminderAddDoesNotClaimConfirmedAlertsForFiledItems() async throws {
+        let h = harness!
+        let app = try h.launch()
+        h.center.rejectAdds = true
+        let (source, record) = h.capture("Remind me to stretch tomorrow at 6 pm")
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        guard case .filed(_, let items, .unconfirmed) = result else { return XCTFail("only the filing is confirmed") }
+        XCTAssertEqual(items.map(\.kind), [.reminder])
+        XCTAssertTrue(h.center.pendingIds.isEmpty)
+    }
+
+    func testFiledCaptureConfirmsWhileSettingsWaitAndForgottenSourceIsNotAlerted() async throws {
+        try await checkUnlockedConfirmation(pauseAdd: false, forget: true)
+    }
+
+    func testFiledCaptureConfirmsWhileAddWaitsAndClearedTimeWithdrawsLateAlert() async throws {
+        try await checkUnlockedConfirmation(pauseAdd: true, forget: false)
+    }
+
+    func testFiledCaptureConfirmsWhileAddWaitsAndForgetWithdrawsLateAlert() async throws {
+        try await checkUnlockedConfirmation(pauseAdd: true, forget: true)
+    }
+
+    private func checkUnlockedConfirmation(pauseAdd: Bool, forget: Bool) async throws {
+        let h = harness!
+        let app = try h.launch(confirmationWait: .milliseconds(50))
+        let pause = NotificationPause()
+        if pauseAdd { h.center.addPause = pause } else { h.center.settingsPause = pause }
+        defer { pause.release() }
+        let (source, record) = h.capture("Remind me to stretch tomorrow at 6 pm")
+        var result: CaptureFilingResult?
+        let filing = Task {
+            result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        }
+        let paused = await waitUntil { pause.isWaiting }
+        XCTAssertTrue(paused)
+        let disk = OrganizerStore(directory: h.organizerDir, keyStore: h.keys)
+        disk.load()
+        let item = try XCTUnwrap(disk.items(forCapture: record.id).first, "already durable while iOS hasn't replied")
+        XCTAssertEqual(item.kind, .reminder)
+        let returned = await waitUntil { result != nil }
+        XCTAssertTrue(returned, "a notification reply is not a prerequisite for confirming a durable filing")
+        if let result {
+            guard case .filed(_, _, .unconfirmed) = result else { return XCTFail("alert is still unconfirmed") }
+            let shown = QuickCaptureCoordinator.presentation(of: result, heard: source.authoritativeText, store: app.store)
+            XCTAssertEqual(shown.outcome.phase, .filed)
+            XCTAssertEqual(shown.outcome.note, "Reminder alerts aren't confirmed yet.")
+            XCTAssertEqual(shown.banner?.tone, .warning)
+        }
+        if forget {
+            try app.workspace.forgetSource(id: source.id)
+        } else {
+            XCTAssertTrue(app.store.setDue(item.id, date: nil, hasTime: false))
+        }
+        pause.release()
+        await filing.value
+        try await h.waitPastReconcile()
+        let id = ReminderSync.identifierPrefix + item.id.uuidString
+        XCTAssertEqual(Set(h.center.added), pauseAdd ? [id] : [], "no send for a reminder that is no longer wanted")
+        XCTAssertTrue(h.center.pendingIds.isEmpty, "an obsolete late add must be withdrawn")
+    }
+
+    func testUnlockDuringSealedStopFilesOnReleaseWithoutAnotherUnlock() async throws {
+        try await checkUnlockDuringStop(withAnotherCapture: false)
+    }
+
+    func testSealedStopReleasedWhileUnlockIsFilingAnotherCaptureIsNotMissed() async throws {
+        try await checkUnlockDuringStop(withAnotherCapture: true)
+    }
+
+    private func checkUnlockDuringStop(withAnotherCapture: Bool) async throws {
+        let h = harness!
+        let (other, otherRecord) = h.capture("Buy milk")
+        let organizingOther = NotificationPause()
+        defer { organizingOther.release() }
+        let app = try h.launch { _ in
+            let runner = CaptureOrganizerRunner()
+            return { text, mode, lists, preference, language, now in
+                if text == other.authoritativeText { await organizingOther.wait() }
+                return await runner.organize(transcript: text, mode: mode, listNames: lists, preference: preference, language: language, now: now)
+            }
+        }
+        if withAnotherCapture {
+            _ = try app.workspace.saveQuickCapture(other)
+            try app.queue.append(h.entry(for: otherRecord))
+        }
+        let (source, record) = h.capture("Remind me to stretch tomorrow at 6 pm")
+        h.lock(app)
+        app.filer.beginCapture(sourceId: source.id)
+        let pause = NotificationPause()
+        h.center.settingsPause = pause
+        defer { pause.release() }
+        let stop = Task {
+            let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+            app.filer.endCapture(sourceId: source.id)
+            return result
+        }
+        let paused = await waitUntil { pause.isWaiting }
+        XCTAssertTrue(paused)
+        XCTAssertEqual(app.filer.lockedStage.sourceIds(), [source.id])
+        h.unlock(app)
+        let unlock = Task { await app.filer.processPending() }
+        if withAnotherCapture {
+            let organizing = await waitUntil { organizingOther.isWaiting }
+            XCTAssertTrue(organizing)
+        } else {
+            await unlock.value
+        }
+        XCTAssertEqual(app.filer.inFlightSourceId, source.id)
+        XCTAssertTrue(app.store.captures.isEmpty, "unlock doesn't file over the active Stop")
+        let changes = app.changes
+        pause.release()
+        guard case .filedWhileLocked(let sealed, _) = await stop.value else { return XCTFail("expected a sealed filing") }
+        organizingOther.release()
+        await unlock.value
+        let filed = await waitUntil { app.store.capture(record.id) != nil }
+        XCTAssertTrue(filed, "releasing the active ID must finish the skipped unlock, without another drain request")
+        XCTAssertEqual(app.store.captures.filter { $0.sourceId == source.id }.map(\.id), [sealed.record.id])
+        XCTAssertEqual(app.store.items(forCapture: record.id).map(\.id), sealed.items.map(\.id))
+        XCTAssertEqual(app.changes, changes + (withAnotherCapture ? 2 : 1), "each capture was filed exactly once")
+        XCTAssertTrue(app.queue.all().isEmpty)
+        XCTAssertTrue(app.filer.lockedStage.sourceIds().isEmpty)
+        try await h.waitPastReconcile()
+        h.assertOnlyAlerts(sealed.items)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
     func testSealedCaptureConfirmsUnlockEvenWhileReminderSettingsArePending() async throws {
         let h = harness!
-        let app = try h.launch(lockedConfirmationWait: .milliseconds(10))
+        let app = try h.launch(confirmationWait: .milliseconds(10))
         let (source, record) = h.capture("Remind me to stretch tomorrow at 6 pm")
         h.lock(app)
         h.center.settingsDelay = .milliseconds(200)
@@ -703,6 +841,24 @@ final class CaptureFilerTests: XCTestCase {
 
 // MARK: - Test doubles
 
+@MainActor
+private final class NotificationPause {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+    var isWaiting: Bool { !waiting.isEmpty }
+
+    func wait() async {
+        guard !released else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func release() {
+        released = true
+        for waiter in waiting { waiter.resume() }
+        waiting.removeAll()
+    }
+}
+
 /// Records what would be scheduled instead of asking iOS. Alerts are allowed.
 @MainActor
 private final class FakeNotificationCenter: ReminderRequestCenter {
@@ -713,9 +869,13 @@ private final class FakeNotificationCenter: ReminderRequestCenter {
     private var pending: [String: UNNotificationRequest] = [:]
     var pendingIds: Set<String> { Set(pending.keys) }
     var settingsDelay: Duration?
+    var settingsPause: NotificationPause?
+    var addPause: NotificationPause?
+    var rejectAdds = false
     var authorization: UNAuthorizationStatus = .authorized
 
     func settings() async -> (authorization: UNAuthorizationStatus, timeSensitive: UNNotificationSetting) {
+        await settingsPause?.wait()
         if let settingsDelay { try? await Task.sleep(for: settingsDelay) }
         return (authorization, .enabled)
     }
@@ -726,6 +886,8 @@ private final class FakeNotificationCenter: ReminderRequestCenter {
     }
 
     func add(_ request: UNNotificationRequest) async throws {
+        await addPause?.wait()
+        if rejectAdds { throw CocoaError(.userCancelled) }
         added.append(request.identifier)
         bodies.append(request.content.body)
         pending[request.identifier] = request
@@ -909,7 +1071,7 @@ private final class Harness {
     /// unless another is given.
     func launch(
         noteFallback: URL? = nil,
-        lockedConfirmationWait: Duration = .seconds(3),
+        confirmationWait: Duration = .seconds(3),
         organize: ((MemoryWorkspaceModel) -> CaptureFiler.Organize)? = nil
     ) throws -> LaunchedApp {
         let workspace = try MemoryWorkspaceModel(
@@ -921,7 +1083,7 @@ private final class Harness {
         let queue = PendingQuickCaptureQueue(directory: organizerDir, fallbackDirectory: noteFallback ?? workspace.vault.directory)
         let settings = CaptureSettings(defaults: UserDefaults(suiteName: defaultsSuite)!)
         settings.organizer = .rulesOnly
-        let reminders = ReminderScheduler(center: center, lockedConfirmationWait: lockedConfirmationWait)
+        let reminders = ReminderScheduler(center: center, confirmationWait: confirmationWait)
         let filer = CaptureFiler(
             workspace: workspace,
             store: store,
