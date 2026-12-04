@@ -20,6 +20,8 @@ public enum ReminderScheduleResult: Equatable, Sendable {
     case scheduled(Int)
     case notAllowed
     case needsPermission
+    /// At least one still-wanted request wasn't accepted.
+    case unconfirmed
 }
 
 /// The parts of the notification center reminders use: `UNUserNotificationCenter` in the app, a double in tests.
@@ -78,8 +80,9 @@ public final class ReminderSync {
     /// Called after every organizer change. What changed is sent to iOS at once: the notification of a
     /// reminder completed, deleted or refiled is removed, and a new or rescheduled one is added (when
     /// alerts are allowed). A debounced full reconcile follows.
-    public func update(items: [OrganizedItem], canAskPermission: Bool) {
-        replacePlan(with: items)
+    /// A capture commit sends its own immediate adds; removals and the full reconcile still apply.
+    public func update(items: [OrganizedItem], canAskPermission: Bool, addChangesImmediately: Bool = true) {
+        replacePlan(with: items, addChangesImmediately: addChangesImmediately)
         reconcileTask?.cancel()
         let delay = debounce
         reconcileTask = Task { [weak self] in
@@ -133,14 +136,19 @@ public final class ReminderSync {
         case .denied: return .notAllowed
         }
         var scheduled = 0
+        var unconfirmed = false
         for item in due {
             guard let reminder = notification(for: item) else { continue }
-            if await add(reminder, stillWanted: stillWanted) { scheduled += 1 }
+            switch await add(reminder, stillWanted: stillWanted) {
+            case .added: scheduled += 1
+            case .failed: unconfirmed = true
+            case .obsolete: break
+            }
         }
-        return .scheduled(scheduled)
+        return unconfirmed ? .unconfirmed : .scheduled(scheduled)
     }
 
-    private func replacePlan(with items: [OrganizedItem]) {
+    private func replacePlan(with items: [OrganizedItem], addChangesImmediately: Bool = true) {
         var next: [UUID: ReminderNotification] = [:]
         for item in ReminderPlan.wanted(items, now: clock()) {
             next[item.id] = notification(for: item)
@@ -157,7 +165,7 @@ public final class ReminderSync {
         if !change.remove.isEmpty {
             center.removePending(change.remove.map(identifier))
         }
-        guard alertsAllowed else { return }
+        guard alertsAllowed, addChangesImmediately else { return }
         for id in change.schedule {
             guard let reminder = next[id] else { continue }
             addsInFlight += 1
@@ -207,7 +215,9 @@ public final class ReminderSync {
         return true
     }
 
-    private func add(_ reminder: ReminderNotification, stillWanted: (UUID) -> Bool) async -> Bool {
+    private enum AddResult { case added, obsolete, failed }
+
+    private func add(_ reminder: ReminderNotification, stillWanted: (UUID) -> Bool) async -> AddResult {
         addsInFlight += 1
         defer { addFinished() }
         return await sendAdd(reminder, stillWanted: stillWanted)
@@ -215,19 +225,19 @@ public final class ReminderSync {
 
     /// Sends one add if it is still wanted, then checks again once iOS has it: a reminder deleted or
     /// cleared meanwhile is removed, and one changed meanwhile gets its latest notification back.
-    private func sendAdd(_ reminder: ReminderNotification, stillWanted: (UUID) -> Bool) async -> Bool {
-        guard wants(reminder, stillWanted: stillWanted) else { return false }
+    private func sendAdd(_ reminder: ReminderNotification, stillWanted: (UUID) -> Bool) async -> AddResult {
+        guard wants(reminder, stillWanted: stillWanted) else { return .obsolete }
         do {
             try await center.add(reminder)
         } catch {
-            return false
+            return wants(reminder, stillWanted: stillWanted) ? .failed : .obsolete
         }
-        if wants(reminder, stillWanted: stillWanted) { return true }
+        if wants(reminder, stillWanted: stillWanted) { return .added }
         if let latest = plan?[reminder.itemId], stillWanted(reminder.itemId) {
             return await sendAdd(latest, stillWanted: stillWanted)
         }
         removeUnwanted([reminder.identifier])
-        return false
+        return .obsolete
     }
 
     /// Whether `reminder` should be pending now: its time is still ahead and the latest plan lists it

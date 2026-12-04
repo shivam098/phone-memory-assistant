@@ -11,7 +11,7 @@ enum ReminderScheduleOutcome: Equatable {
     case notAllowed
     /// iOS hasn't asked yet, and it can only ask while the app is on screen.
     case needsPermission
-    /// The capture is sealed but iOS hasn't answered the notification request yet.
+    /// The capture is durable but at least one reminder request hasn't been confirmed.
     case unconfirmed
 
     /// For the Live Activity and the banner; nil when there is nothing to say.
@@ -95,16 +95,25 @@ final class ReminderScheduler: ObservableObject {
     }
     private let center: any ReminderRequestCenter
     private let sync: ReminderSync
-    private let lockedConfirmationWait: Duration
+    private let confirmationWait: Duration
+    private var isCommittingCapture = false
 
-    init(center: any ReminderRequestCenter = SystemReminderNotificationCenter(), lockedConfirmationWait: Duration = .seconds(3)) {
+    init(center: any ReminderRequestCenter = SystemReminderNotificationCenter(), confirmationWait: Duration = .seconds(3)) {
         self.center = center
-        self.lockedConfirmationWait = lockedConfirmationWait
+        self.confirmationWait = confirmationWait
         let adapter = ReminderCenterAdapter(center: center)
         sync = ReminderSync(center: adapter, contentVersion: Self.contentVersion)
         adapter.onStatus = { [weak self] status in
             self?.authorization = status
         }
+    }
+
+    /// The commit notifies the organizer's observers synchronously. Publish its plan, but leave
+    /// its immediate adds to the filing below instead of starting two requests for the same items.
+    func committingCapture<T>(_ commit: () -> T) -> T {
+        isCommittingCapture = true
+        defer { isCommittingCapture = false }
+        return commit()
     }
 
     /// Schedules the reminders of a capture that was just filed, right away (also while the iPhone is
@@ -113,31 +122,28 @@ final class ReminderScheduler: ObservableObject {
     /// `stillWanted` and the latest organized list are checked just before each notification is added
     /// and again once iOS has it, so one whose item was deleted, forgotten or had its time cleared while
     /// this waited for iOS isn't left scheduled. Only `protectedItemIds` may be scheduled unlisted.
-    func scheduleNow(
+    /// Once the items are on disk (filed or sealed), bound only the wait for confirmation. The
+    /// scheduling task continues with those same checks if iOS answers after the deadline.
+    func scheduleForDurableCapture(
         _ items: [OrganizedItem],
         canAskPermission: Bool,
-        stillWanted: (UUID) -> Bool = { _ in true }
+        stillWanted: @escaping @MainActor (UUID) -> Bool = { _ in true }
     ) async -> ReminderScheduleOutcome {
-        switch await sync.scheduleNow(items, canAskPermission: canAskPermission, stillWanted: stillWanted) {
-        case .nothingDue: return .none
-        case .scheduled(let count): return .scheduled(count)
-        case .notAllowed: return .notAllowed
-        case .needsPermission: return .needsPermission
-        }
-    }
-
-    /// The locked result is already durable. Start scheduling immediately, but a slow notification
-    /// service must not hold its Live Activity in Organizing or block the next capture. A late reply
-    /// still runs through the normal pending-owner and current-plan checks.
-    func scheduleForSealedCapture(_ items: [OrganizedItem]) async -> ReminderScheduleOutcome {
         let (replies, reply) = AsyncStream<ReminderScheduleOutcome>.makeStream()
         let timeout = Task {
-            try await Task.sleep(for: lockedConfirmationWait)
+            try await Task.sleep(for: confirmationWait)
             reply.finish()
         }
         defer { timeout.cancel() }
         Task {
-            reply.yield(await scheduleNow(items, canAskPermission: false))
+            let result = await sync.scheduleNow(items, canAskPermission: canAskPermission, stillWanted: stillWanted)
+            switch result {
+            case .nothingDue: reply.yield(.none)
+            case .scheduled(let count): reply.yield(.scheduled(count))
+            case .notAllowed: reply.yield(.notAllowed)
+            case .needsPermission: reply.yield(.needsPermission)
+            case .unconfirmed: reply.yield(.unconfirmed)
+            }
             reply.finish()
         }
         for await outcome in replies { return outcome }
@@ -162,7 +168,7 @@ final class ReminderScheduler: ObservableObject {
     /// alerts are allowed), so leaving the app right after an edit leaves no stale alert. A debounced
     /// full reconcile follows; `reconcileNow` runs it before the app is suspended.
     func scheduleReconcile(items: [OrganizedItem], canAskPermission: Bool) {
-        sync.update(items: items, canAskPermission: canAskPermission)
+        sync.update(items: items, canAskPermission: canAskPermission, addChangesImmediately: !isCommittingCapture)
     }
 
     /// Runs the reconcile now instead of after the debounce (the app is going to the background), once
