@@ -111,7 +111,7 @@ public struct SpokenDateParser: Sendable {
         var repeated = Set<Int>()
         var i = range.lowerBound
         while i < range.upperBound {
-            if let end = recurrenceEnd(tokens, at: i, in: range, afterDate: found.used.last == i - 1) {
+            if let end = recurrenceEnd(tokens, at: i, in: range) {
                 repeated.formUnion(i..<end)
                 i = end
                 continue
@@ -146,12 +146,14 @@ public struct SpokenDateParser: Sendable {
         ))
     }
 
-    private func recurrenceEnd(_ t: [SpokenToken], at i: Int, in range: Range<Int>, afterDate: Bool) -> Int? {
+    private func recurrenceEnd(_ t: [SpokenToken], at i: Int, in range: Range<Int>) -> Int? {
         let limit = range.upperBound
         let next = i + 1
-        if V.frequencies.contains(t[i].key),
-           afterDate || next == limit || matchAny(t, at: next, in: range) != nil {
-            return next
+        if V.frequencies.contains(t[i].key) {
+            // "Remind me daily to stretch" qualifies the action, not the nearest clock.
+            // In "send the daily report", the frequency describes the object instead.
+            let modifiesNoun = i > range.lowerBound && next < limit && V.determiners.contains(t[i - 1].key)
+            if !modifiesNoun || OV.reminderMarkers.longestMatch(in: t, at: next, limit: limit) != nil { return next }
         }
         guard V.repeatQuantifiers.contains(t[i].key), next < limit else { return nil }
         let j = t[next].raw == "other" ? next + 1 : next
@@ -731,6 +733,7 @@ enum V {
     static let trailers = keys(["ko", "tak", "को", "तक", "wala", "vala", "wali"])
     static let repeatQuantifiers = keys(["every", "each", "har", "हर"])
     static let frequencies = keys(["daily", "weekly", "monthly", "yearly", "roz", "rozana", "रोज़", "रोज", "रोज़ाना", "रोजाना"])
+    static let determiners = keys(["a", "an", "the", "my", "our", "your", "their"])
     static let repeatUnits = minuteUnits.union(hourUnits).union(dayUnits).union(weekUnits)
         .union(keys(["month", "months", "year", "years", "weekday", "weekdays"]))
 }
