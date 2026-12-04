@@ -420,11 +420,15 @@ and control, and `phonememory://capture?mode=later`.
   go on. If the iPhone locks before changed words can be read, nothing is
   filed or scheduled from the words the organizer read, even briefly: the
   capture waits for unlock ("It changed in Notebook while it was being
-  organized; it is organized from the changed words then."). One that only
-  locks while it is organized, unchanged, is filed and alerted at once as a
-  locked capture. Only a new revision with the same words is filed, with its citations
-  moved to it. "Organize with rules" on a card whose words keep changing leaves
-  its items as they were and asks to try again.
+  organized; it is organized from the changed words then."). A correction
+  counts from the moment it is saved, even if protected data goes away before
+  Notebook reads it back: nothing is filed or scheduled from the older words.
+  One that couldn't be saved changes nothing, and nothing saved later carries
+  it. One that only locks while it is organized, unchanged, is filed and
+  alerted at once as a locked capture. Only a new revision with the same words
+  is filed, with its citations moved to it. "Organize with rules" on a card
+  whose words keep changing leaves its items as they were and asks to try
+  again.
 - **Filed means on disk.** A capture counts as filed only once the organized
   store has been written. If that write fails, nothing is filed and no reminder
   is set; the result says why, the transcript stays in Notebook, and its
@@ -728,7 +732,12 @@ scheduled then.
   locked, requests nothing until unlock and then only the correction, once
   across relaunches, or nothing if it is forgotten first; one that only locks
   meanwhile alerts at once, and one corrected without a lock is filed from the
-  correction;
+  correction; a correction saved just before protected data goes away (the
+  test key store locks between the vault write and Notebook's reread) never
+  requests the older words: it is filed from the correction, or, locked,
+  waits and files only the correction after a relaunch; a correction whose
+  vault write fails leaves the capture filed from the words it kept, even
+  after Notebook saves again and across a relaunch;
   and **Organize with rules** with the organizer's folder unwritable reports
   the error and changes no card or reminder. App-hosted intent tests use a
   no-audio double: a Stop rendered from a 12-second-old snapshot calls neither
@@ -958,7 +967,9 @@ as the user or compromise the OS or keystore.
   hold the unwrapped session key only in memory during capture and release it
   on pause, interruption or stop. The separate ASR worker can read sealed pending
   chunks, not the journal. Unlocking alone never starts or resumes recording.
-- **Correct:** Publish a new revision and immediately invalidate old search
+- **Correct:** Publish a new revision once it is written, and from then on
+  treat it as current even if reading the store back fails; a write that fails
+  publishes nothing. Immediately invalidate old search
   hits, embeddings, citations, insights, Episode Cards, Daily Digests,
   displayed/cached answers and unsent actions depending on the old one.
   Re-index/recompute from current sources. Never point an old citation at a

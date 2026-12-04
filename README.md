@@ -192,7 +192,9 @@ it plus `Offline`.
    app before unlock doesn't lose the items.
    If you corrected the words in Notebook while speaking or while they were
    being organized, they can't be read while locked, so that capture is
-   organized, and alerts, after you unlock.
+   organized, and alerts, after you unlock. A saved correction counts even if
+   the iPhone locks a moment later: nothing is filed or alerted from the older
+   words.
 
 Settings (the sliders button on Speak, or More › Capture settings):
 

@@ -585,6 +585,108 @@ final class CaptureFilerTests: XCTestCase {
         h.assertOnlyAlerts(items)
     }
 
+    // MARK: - A correction saved just before protected data went away
+
+    func testCorrectionSavedJustBeforeTheKeyWentAwayIsOrganizedNotTheOldWords() async throws {
+        let h = harness!
+        let paused = PausedOrganizer()
+        let app = try h.launch(organize: paused.organizer)
+        let dan = "Remind me to call Dan tomorrow at 5 pm"
+        let jan = "Remind me to call Jan tomorrow at 5 pm"
+        let (source, record) = h.capture(dan)
+        paused.whileOrganizing = { [app] in
+            h.keys.lockAfterNextWrite(of: h.journal(app))
+            try app.workspace.correctSegment(sourceId: source.id, segmentId: source.segments[0].id, newText: jan)
+            XCTAssertTrue(h.keys.isDeviceLocked, "protected data went away after the correction was written")
+            XCTAssertTrue(app.workspace.isVaultLocked, "so Notebook couldn't read it back")
+        }
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        XCTAssertEqual(paused.transcripts, [dan, jan])
+        guard case .filed(_, let items, let reminders) = result else { return XCTFail("expected a filing, got \(result)") }
+        XCTAssertEqual(reminders, .scheduled(1))
+        XCTAssertEqual(items.count, 1)
+        let corrected = try XCTUnwrap(app.workspace.sources.first { $0.id == source.id })
+        XCTAssertEqual(corrected.revision, source.revision + 1)
+        try assertCites(try XCTUnwrap(items.first), "Jan", segment: source.segments[0].id, in: corrected)
+
+        h.lock(app)
+        h.unlock(app)
+        await app.filer.processPending()
+        XCTAssertEqual(app.store.captures.map(\.sourceId), [source.id])
+        XCTAssertTrue(app.queue.all().isEmpty)
+        try await h.waitPastReconcile()
+        h.assertOnlyAlerts(items)
+    }
+
+    func testCorrectionSavedJustBeforeTheLockIsFiledAloneAfterRelaunch() async throws {
+        let h = harness!
+        let paused = PausedOrganizer()
+        let app = try h.launch(organize: paused.organizer)
+        let dan = "Remind me to call Dan tomorrow at 5 pm"
+        let jan = "Remind me to call Jan tomorrow at 5 pm"
+        let (source, record) = h.capture(dan)
+        paused.whileOrganizing = { [app] in
+            h.keys.lockAfterNextWrite(of: h.journal(app))
+            try app.workspace.correctSegment(sourceId: source.id, segmentId: source.segments[0].id, newText: jan)
+            XCTAssertTrue(app.workspace.isVaultLocked, "the correction was written but couldn't be read back")
+            h.lock(app)
+        }
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        XCTAssertEqual(paused.transcripts, [dan])
+        guard case .savedForLater(CaptureFiler.changedWhileLockedNote) = result else { return XCTFail("expected it to wait for unlock, got \(result)") }
+        XCTAssertTrue(app.store.captures.isEmpty)
+        XCTAssertEqual(app.queue.all().map(\.sourceId), [source.id])
+        try await h.waitPastReconcile()
+        XCTAssertEqual(h.center.added, [], "nothing from the old words, even for a moment")
+
+        h.unlockDevice()
+        let relaunched = try h.launch()
+        await relaunched.filer.processPending()
+        let corrected = try XCTUnwrap(relaunched.workspace.sources.first { $0.id == source.id })
+        XCTAssertEqual(corrected.revision, source.revision + 1)
+        let card = try XCTUnwrap(relaunched.store.captures.first { $0.sourceId == source.id })
+        let items = relaunched.store.items(forCapture: card.id)
+        XCTAssertEqual(items.count, 1)
+        try assertCites(try XCTUnwrap(items.first), "Jan", segment: source.segments[0].id, in: corrected)
+        XCTAssertTrue(relaunched.queue.all().isEmpty)
+        try await h.waitPastReconcile()
+        h.assertOnlyAlerts(items)
+    }
+
+    func testCorrectionThatCouldntBeSavedDoesntChangeWhatIsFiled() async throws {
+        let h = harness!
+        let paused = PausedOrganizer()
+        var app = try h.launch(organize: paused.organizer)
+        let dan = "Remind me to call Dan tomorrow at 5 pm"
+        let (source, record) = h.capture(dan)
+        paused.whileOrganizing = { [app] in
+            let vault = app.workspace.vault.directory
+            try h.setWritable(vault, false)
+            XCTAssertThrowsError(try app.workspace.correctSegment(
+                sourceId: source.id,
+                segmentId: source.segments[0].id,
+                newText: "Remind me to call Jan tomorrow at 5 pm"
+            ))
+            try h.setWritable(vault, true)
+            XCTAssertFalse(app.workspace.correctedSourceIds.contains(source.id))
+            XCTAssertEqual(app.workspace.lastReadRevisions[source.id], source.revision)
+            // Notebook's next save writes the vault again.
+            try app.workspace.saveTypedNote("Buy oat milk")
+        }
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        XCTAssertEqual(paused.transcripts, [dan])
+        guard case .filed(_, let items, _) = result else { return XCTFail("expected a filing, got \(result)") }
+        XCTAssertEqual(items.count, 1)
+
+        app = try h.launch()
+        let kept = try XCTUnwrap(app.workspace.sources.first { $0.id == source.id })
+        XCTAssertEqual(kept.revision, source.revision)
+        XCTAssertEqual(kept.segments.map(\.text), [dan])
+        try assertCites(try XCTUnwrap(items.first), "Dan", segment: source.segments[0].id, in: kept)
+        try await h.waitPastReconcile()
+        h.assertOnlyAlerts(items)
+    }
+
     /// The item is a reminder whose title has `word` and whose citation is those words in `segment` of
     /// the transcript as it is now.
     private func assertCites(_ item: OrganizedItem, _ word: String, segment: UUID, in source: Source, line: UInt = #line) throws {
@@ -667,6 +769,44 @@ private final class PausedOrganizer {
     }
 }
 
+/// The install's keys (an `InMemoryKeyMaterialStore`), which can also go away at an exact moment: right
+/// after the vault's journal is next written, before any key is read again.
+private final class LabKeys: KeyMaterialStore, @unchecked Sendable {
+    private let keys = InMemoryKeyMaterialStore()
+    private var lockAfterWriting: (journal: URL, before: Data?)?
+
+    var isDeviceLocked: Bool { keys.isDeviceLocked }
+
+    func setDeviceLocked(_ locked: Bool) {
+        lockAfterWriting = nil
+        keys.setDeviceLocked(locked)
+    }
+
+    func lockAfterNextWrite(of journal: URL) {
+        lockAfterWriting = (journal, try? Data(contentsOf: journal))
+    }
+
+    func saveKey(_ data: Data, account: String, tier: KeyProtectionTier) throws {
+        lockIfWritten()
+        try keys.saveKey(data, account: account, tier: tier)
+    }
+
+    func loadKey(account: String, tier: KeyProtectionTier) throws -> Data? {
+        lockIfWritten()
+        return try keys.loadKey(account: account, tier: tier)
+    }
+
+    func deleteKey(account: String, tier: KeyProtectionTier) throws {
+        try keys.deleteKey(account: account, tier: tier)
+    }
+
+    private func lockIfWritten() {
+        guard let armed = lockAfterWriting, (try? Data(contentsOf: armed.journal)) != armed.before else { return }
+        lockAfterWriting = nil
+        keys.setDeviceLocked(true)
+    }
+}
+
 /// Organizes with the real rules, then corrects the transcript in Notebook while `sourceId` is set,
 /// as if it were edited every time it was being organized.
 @MainActor
@@ -731,7 +871,7 @@ private final class ChangeCounter {
 @MainActor
 private final class Harness {
     let base: URL
-    let keys = InMemoryKeyMaterialStore()
+    let keys = LabKeys()
     let center = FakeNotificationCenter()
     private let defaultsSuite = "dev.phonememory.ios.tests.\(UUID().uuidString)"
     private var writableAgain: [URL] = []
@@ -863,6 +1003,11 @@ private final class Harness {
         let segment = try XCTUnwrap(app.workspace.sources.first { $0.id == checkpoint.id }?.segments.first)
         try app.workspace.correctSegment(sourceId: checkpoint.id, segmentId: segment.id, newText: corrected)
         return segment.id
+    }
+
+    /// The vault's journal, rewritten whenever a transcript or correction is saved.
+    func journal(_ app: LaunchedApp) -> URL {
+        app.workspace.vault.directory.appendingPathComponent("journal.enc")
     }
 
     /// Protected data goes away, as when the iPhone locks.

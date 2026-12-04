@@ -682,10 +682,17 @@ public final class EncryptedVault: @unchecked Sendable {
         seg.provenance = .userCorrected
         src.segments[idx] = seg
         src.revision += 1
+        let previous = sourcesMap[sourceId]
         sourcesMap[sourceId] = src
         // A corrected checkpoint stays a checkpoint: the finished transcript still follows it and keeps
         // the correction.
-        try persistJournalLocked(vaultKey: vaultKey)
+        do {
+            try persistJournalLocked(vaultKey: vaultKey)
+        } catch {
+            // Not saved, so not the transcript: a later write mustn't persist it.
+            sourcesMap[sourceId] = previous
+            throw error
+        }
         return src
     }
 

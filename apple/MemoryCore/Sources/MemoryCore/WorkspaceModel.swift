@@ -551,8 +551,9 @@ public final class MemoryWorkspaceModel: ObservableObject {
     /// Sources corrected in Notebook since launch: only their ids, kept while the vault is locked, so a
     /// capture finished on a locked iPhone knows its vault copy holds a correction it can't read yet.
     public private(set) var correctedSourceIds = Set<UUID>()
-    /// Each source's revision when the vault was last read, kept while it is locked, so work begun on a
-    /// transcript can tell whether it changed in Notebook before the iPhone locked.
+    /// Each source's revision when the vault was last read, or a correction to it was saved, kept while
+    /// it is locked, so work begun on a transcript can tell whether it changed in Notebook before the
+    /// iPhone locked.
     public private(set) var lastReadRevisions: [UUID: Int64] = [:]
 
     public enum QuickCaptureSaveResult: Equatable, Sendable {
@@ -847,7 +848,11 @@ public final class MemoryWorkspaceModel: ObservableObject {
     public func correctSegment(sourceId: UUID, segmentId: UUID, newText: String) throws {
         let before = sources.first(where: { $0.id == sourceId })
         let corrected = try vault.correctSegment(sourceId: sourceId, segmentId: segmentId, newText: newText)
+        // The saved correction is the transcript from now on, even if reading the vault back fails
+        // (protected data can go away right after the write): work begun on the older words must see it.
         correctedSourceIds.insert(sourceId)
+        lastReadRevisions[sourceId] = max(lastReadRevisions[sourceId] ?? corrected.revision, corrected.revision)
+        if let i = sources.firstIndex(where: { $0.id == sourceId }) { sources[i] = corrected }
         coordinator.clearDerivedCaches()
         refreshAll()
         if let before { onSourceCorrected?(before, corrected) }
