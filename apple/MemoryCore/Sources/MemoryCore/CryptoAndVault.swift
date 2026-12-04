@@ -273,7 +273,17 @@ public enum ProtectedFileSystem {
 public final class EncryptedVault: @unchecked Sendable {
     private enum JournalEntry: Codable {
         case upsertSource(Source)
+        /// A forgotten source; staged copies of it are never merged back.
         case deleteSource(UUID)
+        /// The source's copy is a checkpoint of a capture that was still being spoken, so a later
+        /// checkpoint or the finished transcript may replace it (keeping any correction the user made).
+        case checkpointCopy(UUID, sequence: Int64)
+    }
+
+    /// A staged copy: a finished source (`checkpoint == nil`) or a checkpoint taken while it was spoken.
+    private struct StagedSource: Codable {
+        var source: Source
+        var checkpoint: Int64?
     }
 
     private let lockQueue = NSLock()
@@ -287,6 +297,9 @@ public final class EncryptedVault: @unchecked Sendable {
     private let audioDir: URL
 
     private var sourcesMap: [UUID: Source] = [:]
+    private var checkpointCopies: [UUID: Int64] = [:]
+    private var forgottenIds: Set<UUID> = []
+    private var lastCheckpointSequence: Int64 = 0
     private var isOpenState: Bool = false
 
     public init(directory: URL, keyStore: KeyMaterialStore) throws {
@@ -308,15 +321,31 @@ public final class EncryptedVault: @unchecked Sendable {
     }
 
     private func ensureVaultKeyUnlocked() throws -> Data {
+        let vaultKey: Data
         if let existing = try keyStore.loadKey(account: vaultKeyAccount, tier: .vaultUnlockedOnly) {
-            return existing
+            vaultKey = existing
+        } else {
+            vaultKey = AesGcmBox.generateKeyData()
+            try keyStore.saveKey(vaultKey, account: vaultKeyAccount, tier: .vaultUnlockedOnly)
         }
-        let fresh = AesGcmBox.generateKeyData()
-        try keyStore.saveKey(fresh, account: vaultKeyAccount, tier: .vaultUnlockedOnly)
+        try ensureSealingPublicKeyLocked()
+        return vaultKey
+    }
+
+    /// Keychain items outlive a deleted app on iOS but `vault-pub.bin` doesn't, so after a reinstall the
+    /// public key is rebuilt from the kept private key; without it nothing could be sealed while locked.
+    private func ensureSealingPublicKeyLocked() throws {
+        if let privRaw = try keyStore.loadKey(account: hybridPrivAccount, tier: .vaultUnlockedOnly),
+           let priv = try? P256.KeyAgreement.PrivateKey(rawRepresentation: privRaw) {
+            let pub = priv.publicKey.rawRepresentation
+            if (try? Data(contentsOf: hybridPubFile)) != pub {
+                try ProtectedFileSystem.writeProtected(pub, to: hybridPubFile, protection: .classCUntilFirstUserAuth)
+            }
+            return
+        }
         let (priv, pub) = HybridVaultSealer.generateKeyPair()
         try keyStore.saveKey(priv, account: hybridPrivAccount, tier: .vaultUnlockedOnly)
         try ProtectedFileSystem.writeProtected(pub, to: hybridPubFile, protection: .classCUntilFirstUserAuth)
-        return fresh
     }
 
     public func unlockAndLoad() throws -> [Source] {
@@ -328,15 +357,24 @@ public final class EncryptedVault: @unchecked Sendable {
             let plain = try AesGcmBox.open(raw, keyData: keyData, aad: Data("journal-v1".utf8))
             let entries = try JSONDecoder().decode([JournalEntry].self, from: plain)
             var rebuilt: [UUID: Source] = [:]
+            var checkpoints: [UUID: Int64] = [:]
+            var forgotten = Set<UUID>()
             for e in entries {
                 switch e {
                 case .upsertSource(let src): rebuilt[src.id] = src
-                case .deleteSource(let id): rebuilt.removeValue(forKey: id)
+                case .deleteSource(let id):
+                    rebuilt.removeValue(forKey: id)
+                    forgotten.insert(id)
+                case .checkpointCopy(let id, let sequence): checkpoints[id] = sequence
                 }
             }
             sourcesMap = rebuilt
+            checkpointCopies = checkpoints.filter { rebuilt[$0.key] != nil }
+            forgottenIds = forgotten
         } else {
             sourcesMap = [:]
+            checkpointCopies = [:]
+            forgottenIds = []
         }
         isOpenState = true
         try mergeStagedLockedOutputsLocked(vaultKey: keyData)
@@ -347,38 +385,226 @@ public final class EncryptedVault: @unchecked Sendable {
         lockQueue.lock()
         defer { lockQueue.unlock() }
         sourcesMap.removeAll()
+        checkpointCopies.removeAll()
+        forgottenIds.removeAll()
         isOpenState = false
     }
 
     /// Seals a Source generated while locked (Class B staging) using only the vault's P-256 public key.
-    public func stageSourceWhileLocked(_ source: Source) throws {
+    /// Staging the same source again replaces its earlier sealed copy. A checkpoint (`isCheckpoint`) is a
+    /// thought still being spoken: it never replaces a finished copy at the merge.
+    public func stageSourceWhileLocked(_ source: Source, isCheckpoint: Bool = false) throws {
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        var sequence: Int64?
+        if isCheckpoint {
+            lastCheckpointSequence = max(Int64(Date().timeIntervalSince1970 * 1000), lastCheckpointSequence + 1)
+            sequence = lastCheckpointSequence
+        }
+        let sealed = try sealForUnlock(try JSONEncoder().encode(StagedSource(source: source, checkpoint: sequence)))
+        try ProtectedFileSystem.writeProtected(sealed, to: stagedFile(for: source), protection: .classBCompleteUnlessOpen)
+    }
+
+    /// Drops the sealed staged copy of a source that has since been saved directly.
+    public func discardStagedCopy(of source: Source) {
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        deleteStagedFilesLocked(for: source.id)
+    }
+
+    /// Whether a copy of the source staged while locked is waiting to be merged (read from file names only).
+    public func hasStagedCopy(of id: UUID) -> Bool {
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        let files = (try? FileManager.default.contentsOfDirectory(at: stagedDir, includingPropertiesForKeys: nil)) ?? []
+        return files.contains { $0.lastPathComponent.hasSuffix("-\(id.uuidString).stage") }
+    }
+
+    private func stagedFile(for source: Source) -> URL {
+        stagedDir.appendingPathComponent("\(source.createdAt)-\(source.id.uuidString).stage")
+    }
+
+    private func deleteStagedFilesLocked(for id: UUID) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: stagedDir, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.lastPathComponent.hasSuffix("-\(id.uuidString).stage") {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// Seals bytes to the vault's P-256 public key. Works while the iPhone is locked (after the first
+    /// unlock); only `openSealedAfterUnlock` can read the result.
+    public func sealForUnlock(_ plain: Data) throws -> Data {
         guard FileManager.default.fileExists(atPath: hybridPubFile.path) else {
             throw VaultError.keyUnavailable("Vault public key not initialized yet; unlock once first.")
         }
         let pubKey = try Data(contentsOf: hybridPubFile)
-        let encoded = try JSONEncoder().encode(source)
-        let sealed = try HybridVaultSealer.sealToPublicKey(encoded, recipientPublicKeyRaw: pubKey)
-        let file = stagedDir.appendingPathComponent("\(source.createdAt)-\(source.id.uuidString).stage")
-        try ProtectedFileSystem.writeProtected(sealed, to: file, protection: .classBCompleteUnlessOpen)
+        return try HybridVaultSealer.sealToPublicKey(plain, recipientPublicKeyRaw: pubKey)
     }
 
+    /// Opens bytes sealed by `sealForUnlock`. Needs the vault's private key, so only after unlock.
+    public func openSealedAfterUnlock(_ sealed: Data) throws -> Data {
+        guard let privKey = try keyStore.loadKey(account: hybridPrivAccount, tier: .vaultUnlockedOnly) else {
+            throw VaultError.keyUnavailable("The vault's private key isn't available.")
+        }
+        return try HybridVaultSealer.openWithPrivateKey(sealed, recipientPrivateKeyRaw: privKey)
+    }
+
+    /// Moves copies staged while locked into the journal. A staged copy replaces the vault's copy only when
+    /// it is newer: a finished transcript replaces a checkpoint and a later checkpoint an earlier one, but
+    /// nothing replaces a finished source or brings back a forgotten one. A newer copy of a checkpoint the
+    /// user corrected keeps the correction (`keepingCorrections`). Staged files are deleted only after the
+    /// journal is written, and an unreadable one is left for a later attempt.
     private func mergeStagedLockedOutputsLocked(vaultKey: Data) throws {
         guard let privKey = try keyStore.loadKey(account: hybridPrivAccount, tier: .vaultUnlockedOnly) else { return }
-        let files = (try? FileManager.default.contentsOfDirectory(at: stagedDir, includingPropertiesForKeys: nil)) ?? []
+        let files = ((try? FileManager.default.contentsOfDirectory(at: stagedDir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "stage" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !files.isEmpty else { return }
+        var merged: [URL] = []
         var changed = false
-        for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            guard file.pathExtension == "stage" else { continue }
-            let raw = try Data(contentsOf: file)
-            let plain = try HybridVaultSealer.openWithPrivateKey(raw, recipientPrivateKeyRaw: privKey)
-            let stagedSource = try JSONDecoder().decode(Source.self, from: plain)
-            sourcesMap[stagedSource.id] = stagedSource
-            try? FileManager.default.removeItem(at: file)
+        for file in files {
+            guard let raw = try? Data(contentsOf: file),
+                  let plain = try? HybridVaultSealer.openWithPrivateKey(raw, recipientPrivateKeyRaw: privKey),
+                  let decoded = Self.decodeStaged(plain) else { continue }
+            merged.append(file)
+            let staged = decoded.staged
+            let id = staged.source.id
+            guard !forgottenIds.contains(id) else { continue }
+            guard let current = sourcesMap[id] else {
+                sourcesMap[id] = staged.source
+                checkpointCopies[id] = staged.checkpoint
+                changed = true
+                continue
+            }
+            if decoded.isLegacy {
+                if keepLegacyCopyLocked(staged.source, besides: current) { changed = true }
+                continue
+            }
+            let isNewer: Bool
+            if let currentCheckpoint = checkpointCopies[id] {
+                isNewer = staged.checkpoint.map { $0 > currentCheckpoint } ?? true
+            } else {
+                // A checkpoint corrected by a build that dropped its checkpoint mark: only the finished
+                // transcript follows it, and a copy staged before the correction changes nothing.
+                isNewer = staged.checkpoint == nil && current.origin == .quickCapture
+                    && current.segments.contains { $0.provenance == .userCorrected }
+            }
+            guard isNewer else { continue }
+            let next = Self.keepingCorrections(of: current, heard: staged.source)
+            guard next != current || checkpointCopies[id] != staged.checkpoint else { continue }
+            sourcesMap[id] = next
+            checkpointCopies[id] = staged.checkpoint
             changed = true
         }
         if changed {
             try persistJournalLocked(vaultKey: vaultKey)
         }
+        for file in merged {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// A copy staged by a build that didn't record whether it was a checkpoint or the finished
+    /// transcript. When the vault already holds different words for that source, which one is newer
+    /// can't be known, so neither is replaced: unless all its words are already at the start of the
+    /// vault's copy, the staged copy is kept as a separate Notebook transcript. Returns whether anything
+    /// was added.
+    private func keepLegacyCopyLocked(_ legacy: Source, besides current: Source) -> Bool {
+        let words = legacy.segments.map(\.text).joined(separator: "\n")
+        let kept = [current.segments.map(\.text), current.segments.map { $0.priorText ?? $0.text }]
+            .map { $0.joined(separator: "\n") }
+        if kept.contains(where: { Self.startsWithWords(words, $0) }) { return false }
+        let copyId = Self.legacyStagedCopyId(of: legacy.id)
+        guard sourcesMap[copyId] == nil, !forgottenIds.contains(copyId) else { return false }
+        var copy = legacy
+        copy.id = copyId
+        for index in copy.segments.indices {
+            copy.segments[index].id = Self.derivedId(copyId, "segment-\(index)")
+        }
+        sourcesMap[copyId] = copy
+        return true
+    }
+
+    /// The id of the separate Notebook transcript holding a source's unnumbered staged copy (see
+    /// `keepLegacyCopyLocked`). While both are in the vault, which words are the source's is unknown.
+    public static func legacyStagedCopyId(of id: UUID) -> UUID {
+        derivedId(id, "legacy-staged-copy")
+    }
+
+    /// Whether `text` begins with all of `words`, ending at a word boundary.
+    private static func startsWithWords(_ words: String, _ text: String) -> Bool {
+        guard text.hasPrefix(words) else { return false }
+        guard let next = text.dropFirst(words.count).first else { return true }
+        return !(next.isLetter || next.isNumber)
+    }
+
+    /// A stable id derived from another, so retrying the same merge never adds a second copy.
+    private static func derivedId(_ id: UUID, _ purpose: String) -> UUID {
+        var bytes = Array(SHA256.hash(data: Data("\(purpose):\(id.uuidString)".utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+
+    private static func decodeStaged(_ plain: Data) -> (staged: StagedSource, isLegacy: Bool)? {
+        if let staged = try? JSONDecoder().decode(StagedSource.self, from: plain) { return (staged, false) }
+        // Staged before versions were recorded: taken as the earliest checkpoint when the vault has no copy.
+        return (try? JSONDecoder().decode(Source.self, from: plain)).map { (StagedSource(source: $0, checkpoint: 0), true) }
+    }
+
+    /// A newer hearing of a capture whose earlier copy the user corrected. The user's words are kept
+    /// and words heard after them are added. If the recognizer has since changed the corrected words
+    /// (or words before them), the corrected copy is kept as it is and the new hearing follows it as a
+    /// separate segment, so neither is lost; that segment is only for review (it is never organized,
+    /// see `Source.authoritativeSegments`). Without a correction the newer hearing is used as it is.
+    static func keepingCorrections(of corrected: Source, heard: Source) -> Source {
+        guard let lastCorrected = corrected.segments.lastIndex(where: { $0.provenance == .userCorrected }),
+              !heard.segments.isEmpty else { return heard }
+        let kept = Array(corrected.segments[...lastCorrected])
+        let heardText = heard.segments.map(\.text).joined(separator: "\n")
+        var result = corrected
+        if kept.count == 1,
+           let merged = applyCorrection(heardBefore: kept[0].priorText ?? kept[0].text, corrected: kept[0].text, to: heardText) {
+            var segment = kept[0]
+            segment.text = merged
+            segment.priorText = heardText
+            segment.endMs = heard.segments.last?.endMs ?? segment.endMs
+            result.segments = [segment]
+        } else {
+            let first = heard.segments[0]
+            let previous = corrected.segments.indices.contains(kept.count) ? corrected.segments[kept.count] : nil
+            result.segments = kept + [Segment(
+                id: previous?.id ?? UUID(),
+                order: (kept.last?.order ?? 0) + 1,
+                text: heardText,
+                provenance: first.provenance,
+                producer: first.producer,
+                startMs: first.startMs,
+                endMs: heard.segments.last?.endMs,
+                audioInput: first.audioInput
+            )]
+        }
+        guard result.segments != corrected.segments else { return corrected }
+        result.revision = max(corrected.revision, heard.revision) + 1
+        return result
+    }
+
+    /// Re-applies the user's edit of `heardBefore` (giving `corrected`) to a later hearing `heard`. The
+    /// end of the edit is widened to a whole word and the edit applies only when `heard` still begins
+    /// with the same words up to there; otherwise nil.
+    static func applyCorrection(heardBefore: String, corrected: String, to heard: String) -> String? {
+        let p = Array(heardBefore), c = Array(corrected), h = Array(heard)
+        func isWord(_ ch: Character) -> Bool { ch.isLetter || ch.isNumber || ch == "'" || ch == "’" }
+        var start = 0
+        while start < p.count, start < c.count, p[start] == c[start] { start += 1 }
+        var tail = 0
+        while tail < p.count - start, tail < c.count - start, p[p.count - 1 - tail] == c[c.count - 1 - tail] { tail += 1 }
+        var end = p.count - tail
+        while end < p.count, isWord(p[end]) { end += 1 }
+        guard h.count >= end, Array(h[..<end]) == Array(p[..<end]), h.count == end || !isWord(h[end]) else { return nil }
+        let correctedEnd = c.count - (p.count - end)
+        return String(c[..<correctedEnd]) + String(h[end...])
     }
 
     public func sources() throws -> [Source] {
@@ -386,6 +612,13 @@ public final class EncryptedVault: @unchecked Sendable {
         defer { lockQueue.unlock() }
         guard isOpenState else { throw VaultError.locked }
         return sortedSourcesLocked()
+    }
+
+    /// Whether the source was forgotten (known while the vault is open).
+    public func wasForgotten(_ id: UUID) -> Bool {
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        return forgottenIds.contains(id)
     }
 
     private func sortedSourcesLocked() -> [Source] {
@@ -401,7 +634,36 @@ public final class EncryptedVault: @unchecked Sendable {
         guard isOpenState else { throw VaultError.locked }
         let vaultKey = try ensureVaultKeyUnlocked()
         sourcesMap[source.id] = source
+        checkpointCopies.removeValue(forKey: source.id)
+        forgottenIds.remove(source.id)
         try persistJournalLocked(vaultKey: vaultKey)
+    }
+
+    /// Saves the finished transcript of a spoken thought and returns the copy now in the vault. A
+    /// correction the user made to its checkpoint in the Notebook while it was still being spoken is
+    /// kept (`keepingCorrections`). A forgotten thought is never saved.
+    @discardableResult
+    public func saveFinishedCapture(_ source: Source) throws -> Source {
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        guard isOpenState else { throw VaultError.locked }
+        guard !forgottenIds.contains(source.id) else {
+            throw VaultError.forgottenImportBlocked("This thought was forgotten.")
+        }
+        let vaultKey = try ensureVaultKeyUnlocked()
+        let previous = sourcesMap[source.id]
+        let previousCheckpoint = checkpointCopies[source.id]
+        let saved = previous.map { Self.keepingCorrections(of: $0, heard: source) } ?? source
+        sourcesMap[source.id] = saved
+        checkpointCopies.removeValue(forKey: source.id)
+        do {
+            try persistJournalLocked(vaultKey: vaultKey)
+        } catch {
+            sourcesMap[source.id] = previous
+            checkpointCopies[source.id] = previousCheckpoint
+            throw error
+        }
+        return saved
     }
 
     @discardableResult
@@ -420,8 +682,17 @@ public final class EncryptedVault: @unchecked Sendable {
         seg.provenance = .userCorrected
         src.segments[idx] = seg
         src.revision += 1
+        let previous = sourcesMap[sourceId]
         sourcesMap[sourceId] = src
-        try persistJournalLocked(vaultKey: vaultKey)
+        // A corrected checkpoint stays a checkpoint: the finished transcript still follows it and keeps
+        // the correction.
+        do {
+            try persistJournalLocked(vaultKey: vaultKey)
+        } catch {
+            // Not saved, so not the transcript: a later write mustn't persist it.
+            sourcesMap[sourceId] = previous
+            throw error
+        }
         return src
     }
 
@@ -431,8 +702,11 @@ public final class EncryptedVault: @unchecked Sendable {
         guard isOpenState else { throw VaultError.locked }
         let vaultKey = try ensureVaultKeyUnlocked()
         sourcesMap.removeValue(forKey: sourceId)
+        checkpointCopies.removeValue(forKey: sourceId)
+        forgottenIds.insert(sourceId)
         deleteAudioFilesLocked(for: sourceId)
         try persistJournalLocked(vaultKey: vaultKey)
+        deleteStagedFilesLocked(for: sourceId)
     }
 
     @discardableResult
@@ -531,7 +805,12 @@ public final class EncryptedVault: @unchecked Sendable {
     }
 
     private func persistJournalLocked(vaultKey: Data) throws {
-        let entries = sortedSourcesLocked().reversed().map { JournalEntry.upsertSource($0) }
+        var entries = sortedSourcesLocked().reversed().map { JournalEntry.upsertSource($0) }
+        entries += checkpointCopies
+            .filter { sourcesMap[$0.key] != nil }
+            .sorted { $0.key.uuidString < $1.key.uuidString }
+            .map { JournalEntry.checkpointCopy($0.key, sequence: $0.value) }
+        entries += forgottenIds.sorted { $0.uuidString < $1.uuidString }.map { JournalEntry.deleteSource($0) }
         let encoded = try JSONEncoder().encode(entries)
         let sealed = try AesGcmBox.seal(encoded, keyData: vaultKey, aad: Data("journal-v1".utf8))
         try ProtectedFileSystem.writeProtected(sealed, to: journalFile, protection: .classAComplete)
@@ -541,6 +820,8 @@ public final class EncryptedVault: @unchecked Sendable {
         lockQueue.lock()
         defer { lockQueue.unlock() }
         sourcesMap.removeAll()
+        checkpointCopies.removeAll()
+        forgottenIds.removeAll()
         isOpenState = false
         try? FileManager.default.removeItem(at: journalFile)
         try? FileManager.default.removeItem(at: hybridPubFile)

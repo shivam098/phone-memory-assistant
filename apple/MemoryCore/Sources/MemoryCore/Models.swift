@@ -9,6 +9,8 @@ public enum Origin: String, Codable, CaseIterable, Sendable {
     case transcript = "TRANSCRIPT"
     case listening = "LISTENING"
     case dictaphone = "DICTAPHONE"
+    /// A short spoken thought from Speak-to-organize: one on-device transcript, no retained audio.
+    case quickCapture = "QUICK_CAPTURE"
 
     public var label: String {
         switch self {
@@ -17,6 +19,7 @@ public enum Origin: String, Codable, CaseIterable, Sendable {
         case .transcript: return "Reviewed transcript"
         case .listening: return "Listening session"
         case .dictaphone: return "Dictaphone recording"
+        case .quickCapture: return "Spoken thought"
         }
     }
 }
@@ -387,7 +390,7 @@ public struct Source: Codable, Equatable, Sendable, Identifiable {
         case .note: segProv = .typed
         case .import: segProv = .imported
         case .transcript: segProv = .legacyReviewed
-        case .listening, .dictaphone: segProv = .localAsr
+        case .listening, .dictaphone, .quickCapture: segProv = .localAsr
         }
         self.init(
             id: id,
@@ -403,7 +406,7 @@ public struct Source: Codable, Equatable, Sendable, Identifiable {
         switch origin {
         case .dictaphone: return .dictaphone
         case .listening: return .companion
-        case .note, .import, .transcript: return nil
+        case .note, .import, .transcript, .quickCapture: return nil
         }
     }
 

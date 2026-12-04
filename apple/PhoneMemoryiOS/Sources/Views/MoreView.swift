@@ -1,0 +1,388 @@
+import AppIntents
+import MemoryCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The rest of Phone Memory: capture settings, access points, the recorder, digest and providers.
+struct MoreView: View {
+    @ObservedObject var services: AppServices
+    @ObservedObject var workspace: MemoryWorkspaceModel
+
+    var body: some View {
+        List {
+            Section("Speak to organize") {
+                NavigationLink {
+                    CaptureSettingsView(settings: services.settings, reminders: services.reminders, speechModel: services.speechModel)
+                } label: {
+                    Label("Capture settings", systemImage: "slider.horizontal.3")
+                }
+                NavigationLink {
+                    AccessHelpView()
+                } label: {
+                    Label("Action button, Control Center & Siri", systemImage: "hand.tap")
+                }
+                .accessibilityIdentifier("accessHelpLink")
+            }
+            Section("Memory") {
+                NavigationLink {
+                    RecorderView(workspace: workspace, recorder: services.recorder)
+                        .navigationTitle("Recorder")
+                } label: {
+                    Label("Recorder: Dictaphone & Companion", systemImage: "record.circle")
+                }
+                NavigationLink {
+                    EpisodesAndDigestView(workspace: workspace)
+                        .navigationTitle("Digest & Cards")
+                } label: {
+                    Label("Digest & cards", systemImage: "rectangle.stack.fill")
+                }
+                NavigationLink {
+                    ProviderSettingsView(workspace: workspace)
+                        .navigationTitle("Providers")
+                } label: {
+                    Label("Providers", systemImage: "lock.shield.fill")
+                }
+            }
+            Section {
+                Text("Spoken thoughts are transcribed and organized on this iPhone; audio isn't kept. Transcripts are stored encrypted in your Notebook, where you can correct or forget them.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle("More")
+    }
+}
+
+/// Capture preferences (spec: Speak to organize).
+struct CaptureSettingsView: View {
+    @ObservedObject var settings: CaptureSettings
+    @ObservedObject var reminders: ReminderScheduler
+    @ObservedObject var speechModel: SpeechModelSetup
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Language", selection: $settings.language) {
+                    ForEach(CaptureLanguage.allCases) { language in
+                        Text(language.label).tag(language)
+                    }
+                }
+                if let status = speechModel.status, speechModel.language == settings.language {
+                    Text(status.summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("speechModelStatus")
+                    if status.canDownloadBetterModel {
+                        let downloading = speechModel.downloading != nil
+                        Button {
+                            let language = settings.language
+                            Task { await speechModel.download(language) }
+                        } label: {
+                            HStack {
+                                Text(downloading ? "Downloading…" : "Download on-device model")
+                                if downloading { Spacer(); ProgressView() }
+                            }
+                        }
+                        .disabled(downloading)
+                        .accessibilityIdentifier("downloadSpeechModelSettings")
+                    }
+                } else {
+                    ProgressView()
+                }
+                if let downloadError = speechModel.downloadError {
+                    Text(downloadError).font(.caption).foregroundStyle(.orange)
+                }
+            } header: {
+                Text("Speech")
+            } footer: {
+                Text("Speech is recognized on this iPhone only. Hindi + English understands Hinglish in Roman and Devanagari. Model downloads come from Apple and never include your audio.")
+            }
+
+            Section {
+                Picker("Stop automatically", selection: $settings.silenceAutoStop) {
+                    ForEach(SilenceAutoStop.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
+                }
+            } header: {
+                Text("Stopping")
+            } footer: {
+                Text("You can always stop by pressing the same button, control or Action button again, or Stop in the Live Activity. A capture ends after 5 minutes.")
+            }
+
+            Section {
+                Picker("Organizer", selection: $settings.organizer) {
+                    ForEach(OrganizerPreference.allCases) { preference in
+                        Text(preference.label).tag(preference)
+                    }
+                }
+                Text(settings.organizer.explanation)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                let availability = CaptureOrganizerRunner.appleIntelligenceAvailability(for: settings.language)
+                Label(
+                    availability.isAvailable ? "Apple Intelligence is ready on this iPhone." : availability.reason,
+                    systemImage: availability.isAvailable ? "sparkles" : "info.circle"
+                )
+                .font(.caption)
+                .foregroundStyle(availability.isAvailable ? Theme.primary : .secondary)
+            } header: {
+                Text("Organizing")
+            } footer: {
+                Text("Both organizers run on this iPhone. Nothing is sent anywhere, and every result is labelled with the organizer that produced it.")
+            }
+
+            Section("Feedback") {
+                Toggle("Haptic when listening starts and stops", isOn: $settings.haptics)
+            }
+
+            Section {
+                switch reminders.authorization {
+                case .authorized, .provisional, .ephemeral:
+                    Label("Notifications are on for reminders.", systemImage: "bell.badge")
+                    switch reminders.timeSensitive {
+                    case .enabled:
+                        Label("Reminders are Time Sensitive, so they can come through a Focus.", systemImage: "clock.badge.exclamationmark")
+                    case .disabled:
+                        Label("Time Sensitive is off in Settings, so reminders arrive like other notifications.", systemImage: "clock")
+                    default:
+                        EmptyView()
+                    }
+                case .denied:
+                    Label("Notifications are off, so reminders can't alert you.", systemImage: "bell.slash")
+                    Button("Open Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    }
+                default:
+                    Button("Allow reminder notifications") {
+                        Task { _ = await reminders.requestAuthorization() }
+                    }
+                }
+            } header: {
+                Text("Reminders")
+            } footer: {
+                Text("A reminder's notification shows its title, which may be visible on the Lock Screen depending on your notification preview settings.")
+            }
+        }
+        .navigationTitle("Capture settings")
+        .task(id: settings.language) {
+            await speechModel.refresh(for: settings.language)
+        }
+        .task {
+            await reminders.refreshAuthorization()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Back from Settings, where notifications or Time Sensitive may have been switched.
+            if phase == .active {
+                Task { await reminders.refreshAuthorization() }
+            }
+        }
+    }
+}
+
+/// How to reach capture from anywhere (spec: Access points). Every route is an explicit press.
+struct AccessHelpView: View {
+    @State private var showSiriTip = true
+
+    var body: some View {
+        List {
+            Section {
+                SiriTipView(intent: CaptureThoughtIntent(), isVisible: $showSiriTip)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+            Section {
+                step(1, "Open Settings › Action Button.")
+                step(2, "Swipe to Controls, tap Choose a Control, then pick Phone Memory › Capture thought.")
+                step(3, "Press the Action button: listening starts with a haptic. Press it again to stop and organize.")
+                Text("Or choose Shortcut › Phone Memory › Capture a thought / Add to my Later stack.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Label("Action button", systemImage: "button.horizontal.top.press")
+            }
+            Section {
+                step(1, "Lock Screen: touch and hold, tap Customize › Lock Screen, tap a control at the bottom, then add Capture thought.")
+                step(2, "Control Center: swipe down, tap +, Add a Control, then Phone Memory.")
+                step(3, "Lock Screen widgets: under the clock, add Phone Memory's capture or Later count widget.")
+            } header: {
+                Label("Lock Screen and Control Center", systemImage: "lock.iphone")
+            }
+            Section {
+                step(1, "Touch and hold the Home Screen, tap Edit › Add Widget, then Phone Memory.")
+                step(2, "The widget has a capture button and your Later count.")
+            } header: {
+                Label("Home Screen", systemImage: "apps.iphone")
+            }
+            Section {
+                Text("“Capture a thought in Phone Memory”")
+                Text("“Add to my Later stack in Phone Memory”")
+                Text("“Show my Later stack in Phone Memory”")
+                ShortcutsLink()
+                    .shortcutsLinkStyle(.automaticOutline)
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+            } header: {
+                Label("Siri, Spotlight and Shortcuts", systemImage: "waveform.circle")
+            }
+            Section {
+                Text("Listening only starts when you press something. While it listens, a Live Activity shows on the Lock Screen and in the Dynamic Island with a Stop button. If the iPhone is locked, what you say is still organized right away: the Live Activity shows what was heard and where it went, and reminders are set at once. It's kept encrypted and moves into your lists when you unlock.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Quick access")
+    }
+
+    private func step(_ n: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text("\(n)")
+                .font(.caption.weight(.bold))
+                .frame(width: 22, height: 22)
+                .background(Theme.primary.opacity(0.25), in: Circle())
+            Text(text).font(.callout)
+        }
+    }
+}
+
+/// The original capture screen: Dictaphone / Companion recording and file import.
+struct RecorderView: View {
+    @ObservedObject var workspace: MemoryWorkspaceModel
+    @ObservedObject var recorder: IOSAudioCaptureController
+    @State private var bookmarkNoteDraft = ""
+    @State private var showFileImporter = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let banner = workspace.statusBanner {
+                    HStack {
+                        Text(banner)
+                            .font(.caption)
+                        Spacer()
+                        Button("Dismiss") { workspace.statusBanner = nil }
+                            .controlSize(.mini)
+                    }
+                    .padding(10)
+                    .background(Color.yellow.opacity(0.2))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
+                GroupBox("Capture Mode") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Picker("Mode", selection: Binding(
+                            get: { workspace.captureMode },
+                            set: { workspace.captureMode = $0 }
+                        )) {
+                            ForEach(CaptureMode.allCases, id: \.self) { m in
+                                Text(m.label).tag(m)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(recorder.phase != .stopped)
+
+                        if workspace.captureMode == .dictaphone {
+                            Picker("Process Policy", selection: Binding(
+                                get: { workspace.dictaphonePolicy },
+                                set: { workspace.dictaphonePolicy = $0 }
+                            )) {
+                                ForEach(DictaphoneProcessPolicy.allCases, id: \.self) { p in
+                                    Text(p.label).tag(p)
+                                }
+                            }
+                            .disabled(recorder.phase != .stopped)
+                        } else {
+                            Picker("Rolling Audio Buffer", selection: Binding(
+                                get: { workspace.rollingBufferPolicy },
+                                set: { workspace.rollingBufferPolicy = $0 }
+                            )) {
+                                ForEach(RollingBufferPolicy.allCases, id: \.self) { b in
+                                    Text(b.label).tag(b)
+                                }
+                            }
+                            .disabled(recorder.phase != .stopped)
+                        }
+                    }
+                }
+
+                GroupBox("Active Session & Lock-Screen Controls") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Background audio activates strictly during a user-started session with lock-screen Pause/Stop controls. Calls or headset loss pause recording and require explicit Resume.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 12) {
+                            if recorder.phase == .stopped {
+                                Button("Start Recording") {
+                                    Task { await recorder.startCapture() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                            } else if recorder.phase == .active {
+                                Label("\(recorder.elapsedSeconds)s", systemImage: "waveform")
+                                    .foregroundStyle(.red)
+                                Button("Pause") { recorder.pauseByUser() }
+                                    .buttonStyle(.bordered)
+                                Button("Stop") { recorder.stopCapture() }
+                                    .buttonStyle(.borderedProminent)
+                            } else {
+                                Label("Paused (\(recorder.lastInterruptionReason?.label ?? "Paused"))", systemImage: "pause.circle")
+                                    .foregroundStyle(.orange)
+                                Button("Resume") { recorder.resumeByUser() }
+                                    .buttonStyle(.borderedProminent)
+                                Button("Stop") { recorder.stopCapture() }
+                                    .buttonStyle(.bordered)
+                            }
+                        }
+
+                        if workspace.captureMode == .dictaphone && recorder.phase != .stopped {
+                            VStack(alignment: .leading, spacing: 8) {
+                                TextField("Optional bookmark note (user annotation)…", text: $bookmarkNoteDraft)
+                                    .textFieldStyle(.roundedBorder)
+                                Button("Bookmark @ \(recorder.elapsedSeconds)s") {
+                                    recorder.addBookmark(note: bookmarkNoteDraft)
+                                    bookmarkNoteDraft = ""
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                }
+
+                GroupBox("Import Selected Document or Audio") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Imports only user-selected UTF-8 text (≤ 16 KiB) or audio files via the system document picker.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Import via Document Picker…") {
+                            showFileImporter = true
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+            .padding()
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.plainText, .utf8PlainText, .audio],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let first = urls.first {
+                    do {
+                        try workspace.importFile(from: first)
+                    } catch {
+                        workspace.statusBanner = error.localizedDescription
+                    }
+                }
+            case .failure(let err):
+                workspace.statusBanner = err.localizedDescription
+            }
+        }
+    }
+}

@@ -35,6 +35,19 @@ Start here for coding agents and new contributors on any machine.
     (iOS app with `AVAudioSession(.record)` only while active, lock-screen
     Pause/Stop/Bookmark controls, call/route pause without auto-resume,
     `BGProcessingTask` external-power queue, and Class A/B/C protection).
+  - Speak to organize (iOS first tab; [spec](docs/product-spec.md#speak-to-organize)):
+    - on-device speech, then the Apple Intelligence or rules organizer, files
+      Tasks, Notes, Later items and Reminders into lists;
+    - the organizer core (`RulesOrganizer`, `SpokenDateParser`,
+      `OrganizerVerifier`, `OrganizerStore`, locked staging) lives in
+      `apple/MemoryCore/Sources/MemoryCore/Organizer`;
+    - the app side is in `apple/PhoneMemoryiOS/Sources/QuickCapture` and
+      `Views`, plus `Shared` (compiled into the app and the widget);
+    - the `PhoneMemoryWidgets` extension holds the controls, widgets and Live
+      Activity;
+    - `PhoneMemoryiOSTests` runs the production capture filer in the app on a
+      Simulator, with test folders and no microphone; `PhoneMemoryiOSUITests`
+      is a Simulator screenshot tour.
   - Also present: `docs/` and `tools/fetch-models.mjs`.
 - **Planned layout:** `windows/` (Step 5: .NET 10 / WinUI 3 passing
   `spec/fixtures/`). Keep `:core` and `:app` at their paths.
@@ -78,6 +91,26 @@ Follow [the delivery sequence](docs/product-spec.md#delivery-sequence) unless to
 - **Evidence:** every claim resolves to a local `EvidenceSpan`; abstain rather
   than guess. Correction and Forget invalidate dependent cards, digests and
   indexes, and background work must not recreate them.
+- **Speak to organize:**
+  - Every organized item cites its transcript.
+  - Every result names its organizer and shows `Offline`. "Apple Intelligence
+    only" never substitutes the rules without the user's tap.
+  - Model output is verified (`OrganizerVerifier`); dates come only from
+    `SpokenDateParser`.
+  - A locked capture is organized in memory, schedules its reminders at once
+    and is sealed for unlock. It writes no plaintext to the app's files; only
+    the Live Activity and a reminder's notification show its words.
+  - The store never overwrites or reseeds a file it can't read.
+- **iOS signing (paid Apple Developer Program team):**
+  - The app's entitlements are the App Group `group.dev.phonememory.ios` and
+    Time Sensitive notifications
+    (`com.apple.developer.usernotifications.time-sensitive`), which a free
+    Personal Team can't sign. The widget extension has only the App Group.
+  - Only reminder notifications are Time Sensitive.
+  - The only extension is `PhoneMemoryWidgets` (each extension costs an App
+    ID).
+  - No Siri, push, iCloud or network-extension entitlements; App Intents need
+    none.
 
 ## Commands
 
@@ -94,8 +127,10 @@ node tools/fetch-models.mjs speech                # Node.js 20+; also: text
 
 - **Apple (macOS with Xcode):** `(cd apple/MemoryCore && swift test)` and
   `xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`
-  (plus `-scheme PhoneMemoryiOS -destination 'generic/platform=iOS'`); regenerate
-  the project from `apple/project.yml` with `xcodegen` if target files change.
+  (plus `-scheme PhoneMemoryiOS -destination 'generic/platform=iOS'`, and the
+  Simulator `xcodebuild test ... -only-testing:PhoneMemoryiOSTests` in the
+  README); regenerate the project from `apple/project.yml` with `xcodegen` if
+  target files change.
 - **Windows (once `windows/` exists):** `dotnet test` with the .NET 10 SDK;
   use Visual Studio for WinUI 3.
 - Every port's unit tests run the shared `spec/fixtures/` vectors.

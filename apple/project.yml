@@ -2,7 +2,7 @@ name: PhoneMemoryApple
 options:
   bundleIdPrefix: dev.phonememory
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "18.0"
     macOS: "14.0"
   xcodeVersion: "16.0"
   generateEmptyDirectories: true
@@ -34,15 +34,51 @@ targets:
     dependencies:
       - package: MemoryCore
         product: MemoryCore
+    scheme: {}
 
   PhoneMemoryiOS:
     type: application
     platform: iOS
-    deploymentTarget: "17.0"
+    # iOS 18 is the floor for AudioRecordingIntent and Control Center / Lock Screen controls.
+    # Apple Intelligence (Foundation Models) and SpeechAnalyzer are used on iOS 26+ only.
+    deploymentTarget: "18.0"
     sources:
       - path: PhoneMemoryiOS/Sources
+      - path: PhoneMemoryiOS/Shared
     info:
       path: PhoneMemoryiOS/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: $(DEVELOPMENT_LANGUAGE)
+        CFBundleDisplayName: Phone Memory
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.phonememory.ios
+            CFBundleURLSchemes:
+              - phonememory
+        NSMicrophoneUsageDescription: Phone Memory uses the microphone only after you start a capture or a recording, in the app or from a control, a widget, Siri or the Action button. Spoken thoughts are transcribed on this iPhone; recordings are too, unless you turn on a cloud provider.
+        NSSpeechRecognitionUsageDescription: Phone Memory turns your spoken thoughts into text on this iPhone so they can be organized. Speech recognition never sends your audio off this iPhone.
+        NSSupportsLiveActivities: true
+        UIBackgroundModes:
+          - audio
+          - processing
+        BGTaskSchedulerPermittedIdentifiers:
+          - dev.phonememory.ios.processing.local
+          - dev.phonememory.ios.processing.cloud
+    entitlements:
+      path: PhoneMemoryiOS/PhoneMemoryiOS.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.dev.phonememory.ios
+        # Reminders the user asked for are Time Sensitive. Signing it needs a paid Apple Developer
+        # Program team (none is set here); the widget extension doesn't get it.
+        com.apple.developer.usernotifications.time-sensitive: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.ios
@@ -51,3 +87,74 @@ targets:
     dependencies:
       - package: MemoryCore
         product: MemoryCore
+      - target: PhoneMemoryWidgets
+    scheme:
+      testTargets:
+        - PhoneMemoryiOSTests
+        - PhoneMemoryiOSUITests
+
+  # The only app extension (free Personal Teams get 10 App IDs per 7 days):
+  # the "Capture thought" control, Home Screen and Lock Screen widgets, and the Live Activity.
+  PhoneMemoryWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: PhoneMemoryWidgets/Sources
+      - path: PhoneMemoryiOS/Shared
+    info:
+      path: PhoneMemoryWidgets/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: $(DEVELOPMENT_LANGUAGE)
+        CFBundleDisplayName: Phone Memory
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: PhoneMemoryWidgets/PhoneMemoryWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.dev.phonememory.ios
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.ios.widgets
+        PRODUCT_NAME: PhoneMemoryWidgets
+        TARGETED_DEVICE_FAMILY: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG WIDGET_EXTENSION
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: WIDGET_EXTENSION
+
+  # Simulator-only screenshot tour; not embedded in the app and never needed on a device.
+  PhoneMemoryiOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: PhoneMemoryiOSUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.ios.uitests
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: PhoneMemoryiOS
+
+  # Simulator-only tests hosted in the app: the production capture filer with test storage,
+  # a stand-in notification center and no microphone.
+  PhoneMemoryiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: PhoneMemoryiOSTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.ios.tests
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: PhoneMemoryiOS

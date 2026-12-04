@@ -18,6 +18,12 @@ per capability, with no silent fallback in either direction. A
 [repository and development blueprint](#cross-platform-repository-and-development)
 covers Android, iOS, macOS and Windows.
 
+**Added since (iOS).** [Speak to organize](#speak-to-organize): one press of
+the Action button, a control, a widget, Siri or the app captures a spoken
+thought. It is transcribed and organized on the iPhone into tasks, notes,
+Later items and reminders. This absorbs the former AI Note Taker app's lists
+and tasks.
+
 | Status | How to use this spec |
 | --- | --- |
 | **MUST** | The first release (R1) is complete with **Offline Only** switched on. Both capture modes, transcription, time-window search and short, cited answers must work **on device** in Hindi, English and code-switched Hinglish. Cloud providers are opt-in additions; they never substitute for missing local capability. The flows, safeguards and R1 checklist below are requirements; text search alone is not a pass. |
@@ -42,7 +48,9 @@ Q&A with coverage banners and verified `EvidenceSpan` citations, `LocalProvider`
 and BYOK `CloudProvider` (`Offline Only`, egress badges, zero silent fallback,
 and separate `offline` default vs `cloud` Android flavors). `spec/fixtures/`
 provides shared conformance vectors run by both `:core` and `apple/MemoryCore`,
-and `apple/` includes `MemoryCore`, `PhoneMemoryMac` and `PhoneMemoryiOS`.
+and `apple/` includes `MemoryCore`, `PhoneMemoryMac` and `PhoneMemoryiOS`
+(with [speak to organize](#speak-to-organize), the `PhoneMemoryWidgets`
+extension and a Simulator UI-test tour).
 Nothing has been validated on a physical handset yet (neither the OnePlus 8T nor
 a physical iPhone has been attached). All-day capture, overnight transcription,
 battery use, signed macOS distribution checks and R1 language and insight
@@ -89,6 +97,13 @@ Port guides: [Android](#android) · [iOS](#ios) · [macOS](#macos) ·
    answers, cards and digests, and rebuild from the corrected version.
    **Forget** previews the local items affected and removes the source, its
    audio and what the app derived from it.
+7. **Speak it, get it organized (iPhone).** One press of the Action button, a
+   Lock Screen or Control Center control, a widget, Siri or the app starts
+   listening; the next press stops. What was said is transcribed on the iPhone.
+   It is filed as tasks (in lists, with notes, subtasks and due dates), notes,
+   Later items ("add this to my stack", "baad mein dekhna") and reminders. Each
+   item cites the words it came from, and one tap re-files, edits or undoes it.
+   See [Speak to organize](#speak-to-organize).
 
 Saved notes, imports and transcripts appear in one encrypted local timeline
 with source, capture mode, date (capture/import date if event date is unknown)
@@ -310,6 +325,480 @@ evidence; Layers 1 and 2 are derived retrieval aids.
   while audio is kept, plays from the segment's start. A bookmark note can help
   find a passage but is not evidence for a spoken claim.
 
+## Speak to organize
+
+**iOS, in source; validated in the Simulator only.** Whatever the user is
+thinking, they say it and it is organized for them. One explicit gesture starts
+listening. The words are transcribed on the device, and an on-device organizer
+files them as typed items in lists. This merges the former AI Note Taker (lists
+of tasks with notes, nested subtasks and due dates) into Phone Memory; **Speak**
+is the iPhone app's first tab. The organizer core (`RulesOrganizer`,
+`SpokenDateParser`, `OrganizerVerifier`, `OrganizerStore`) is in
+`apple/MemoryCore` with unit tests. The iOS app adds speech, Apple
+Intelligence, notifications and the access points.
+
+### Speak flow
+
+1. **One gesture.** Any one of:
+   - the microphone button on **Speak**;
+   - the **Capture thought** control (Control Center, Lock Screen or the Action
+     button);
+   - a widget button;
+   - Siri, Spotlight or the Shortcuts app;
+   - `phonememory://capture`.
+
+   Launching, unlocking, a notification or granting a permission never starts
+   listening. The first press asks for the microphone and speech recognition;
+   once they are answered, Speak says "Microphone allowed. Tap the microphone
+   again to start." and nothing is recorded until that second press.
+2. **Listening at once.** A haptic, the system microphone indicator and a Live
+   Activity (Lock Screen and Dynamic Island) with **Stop** and the latest words
+   heard.
+3. **Stop** with any of:
+   - the same control or button;
+   - **Stop** in the Live Activity;
+   - the optional silence auto-stop (Off, 2, 3 or 5 seconds; default 3).
+
+   A capture ends by itself after 5 minutes. A call or other interruption ends
+   it and keeps what was said; it never resumes by itself. So does a change of
+   microphone, such as a headset plugged in or removed, which stops iOS's audio
+   engine: Speak says "The microphone changed. Capture stopped; what you said so
+   far was kept." and files it, rather than showing Listening while nothing is
+   heard. If the on-device speech engine still hasn't started 15 seconds after
+   Stop, the capture ends with "The on-device speech engine didn't start in
+   time." An engine that starts or fails after that belongs to no capture, so it
+   can't stop or change the next one.
+4. **Organized automatically.** The transcript is saved first, then organized
+   into [items](#items-and-reminders). One utterance can give several items.
+5. **Just captured.** Each capture gets a card with:
+   - its counts ("1 task · 1 reminder");
+   - the organizer badge and the `Offline` egress badge;
+   - the reason that organizer was used;
+   - each item, with where it went or when it is due;
+   - **You said** (the transcript).
+
+   One tap re-files an item to another kind or list, opens it for editing, or
+   undoes the whole capture. **Mark all reviewed** clears the cards. The Live
+   Activity shows what was heard and where it went for 60 seconds.
+
+**Later stack** mode files everything said in that capture in the Later stack.
+It is available as the Speak segment, the **Add to my Later stack** shortcut
+and control, and `phonememory://capture?mode=later`.
+
+### Spoken capture
+
+- Audio stays in memory and goes straight to the on-device recognizer; it is
+  never saved. Only the transcript is kept, as a `QUICK_CAPTURE` source in the
+  encrypted vault (16 KiB limit). It appears in Notebook, search and Ask, and
+  **Forget** works on it as on any source.
+- Each item cites the words it came from as an `EvidenceSpan` into that
+  transcript. Forgetting the transcript removes the items nobody touched. Items
+  the user edited, completed or added subtasks to stay, without the citation,
+  marked as from a forgotten transcript.
+- While the user speaks, what was heard so far is sealed every 4 seconds, so a
+  thought survives the app being closed. The next launch files it, and its card
+  says it was recovered.
+- That checkpoint already shows in Notebook. If the transcript is forgotten
+  there while it is still being spoken or organized, nothing is filed from it
+  and no reminder is set; the result says "You forgot this capture in Notebook,
+  so nothing was filed." A correction made to it there survives Stop: the
+  finished words are fitted around the corrected ones, or, if they can't be
+  lined up, follow them as a separate segment, so nothing heard or typed is
+  lost. That segment is another hearing of the same thought, not a second
+  request: the capture is organized from the corrected words only, every item
+  cites them, and the card shows the other hearing as "Heard differently after
+  your correction, so not filed", kept in Notebook. If the iPhone locks after
+  such a correction and before Stop, the corrected words can't be read, so
+  nothing is organized or alerted from what was heard: the capture waits for
+  unlock ("You corrected it in Notebook while you spoke; it is organized from
+  your correction then."). The capture is organized from the vault's copy,
+  never from older words. A transcript corrected while it is being organized is organized again
+  from the corrected words, up to 3 times. If its words are still changing
+  after that, nothing is filed or scheduled from them: the result says "It
+  changed in Notebook while it was being organized, so nothing was filed yet",
+  and it is organized again at the next launch or unlock, while other captures
+  go on. If the iPhone locks before changed words can be read, nothing is
+  filed or scheduled from the words the organizer read, even briefly: the
+  capture waits for unlock ("It changed in Notebook while it was being
+  organized; it is organized from the changed words then."). A correction
+  counts from the moment it is saved, even if protected data goes away before
+  Notebook reads it back: nothing is filed or scheduled from the older words.
+  One that couldn't be saved changes nothing, and nothing saved later carries
+  it. Notebook shows the save error and keeps the edit open for an explicit
+  retry or Cancel. One that only locks while it is organized, unchanged, is filed and
+  alerted at once as a locked capture. Only a new revision with the same words
+  is filed, with its citations moved to it. "Organize with rules" on a card
+  whose words keep changing leaves its items as they were and asks to try
+  again.
+- **Filed means on disk.** A capture counts as filed only once the organized
+  store has been written. If that write fails, nothing is filed and no reminder
+  is set; the result says why, the transcript stays in Notebook, and its
+  recovery entry stays queued so the next launch organizes it again.
+  - The content-free recovery entry is written before the transcript is saved.
+    If the organizer's folder can't be written, it is kept in the vault's
+    folder instead. If neither can be written and filing fails, the result
+    says the capture is saved in Notebook but won't be organized automatically.
+  - Reminders, widgets and other observers hear only about filings that are on
+    disk; a failed write changes no reminder.
+  - Organizing again from a card (**Organize with rules**, **Try Apple
+    Intelligence again**) is written the same way before the card changes or
+    any reminder moves. If the write fails, the card stays as it was and shows
+    why ("Couldn’t save your organized items: … Nothing on this card changed;
+    try again."). It organizes the transcript as it now is in Notebook, so a
+    card that needs a look is resolved by checking or correcting the
+    transcript there, then organizing it from the card.
+- A capture record keeps the language, speech engine, trigger, organizer,
+  reason, egress badge and any dropped suggestions, never audio.
+
+### Speech and organizers
+
+- **Speech, on the device only.**
+  - Languages: English (India) or Hindi + English, set in capture settings.
+  - Engines: on iOS 26+, `SpeechAnalyzer` with `SpeechTranscriber` (or
+    `DictationTranscriber` where the locale needs it); on iOS 18–25,
+    `SFSpeechRecognizer` with `requiresOnDeviceRecognition`. Both sit behind
+    MemoryCore's `SpeechTranscriber` provider
+    (`LiveOnDeviceSpeechTranscriber`). Hinglish output goes through
+    `HinglishNormalizer`.
+  - When Apple's on-device model for the language is missing, Speak offers a
+    one-time **Download speech model**. Nothing downloads without that tap, and
+    capture never uses server recognition.
+- **Organizer setting:** Automatic (default), Apple Intelligence only, or Rules
+  only.
+  - **Apple Intelligence** (`FoundationModels`, iOS 26+). Guided generation
+    proposes the items. It is used only when the model is available and
+    supports the capture language (the exact locale, then the language). It runs
+    with greedy sampling, at most 900 tokens and a 20-second deadline, and is
+    prewarmed while the user speaks.
+  - **Rules** (`RulesOrganizer`): deterministic; English and Hinglish in Roman
+    and Devanagari. Within a clause, precedence is Later > Reminder > Task >
+    Note. A short sentence that refers back changes the item before it ("…
+    Add it to my stack"), but "I need to do it" never turns a reminder into a
+    task without an alert. A sentence cut off by Stop, the silence auto-stop, a
+    microphone change or the app closing mid-capture ("… at 6 pm. Also, I need
+    to", "… Also, I") changes nothing, so what came before is filed as said.
+  - **Automatic** uses Apple Intelligence when it can, otherwise the rules, and
+    the card says why, for example: "Apple Intelligence doesn't support Hindi +
+    English yet. The rules organizer filed this instead."
+  - **Apple Intelligence only** never substitutes. When it can't run, the
+    capture is saved with a **Saved, needs a look** card offering **Organize
+    with rules** or **Try Apple Intelligence again**.
+  - Every card names the organizer that filed it and shows `Offline`. There is
+    no cloud organizer and no silent switch.
+- **Model output is checked, not trusted** (`OrganizerVerifier`):
+  - **Words that were said.** An item must quote them (an exact match, then a
+    fuzzy clause match). Otherwise it is dropped and listed under **Not
+    filed**.
+  - **Titles.** Every word of a suggested title, other than small words such as
+    "the" or "to", must have been said in the quote or the clause around it
+    ("calling" counts for "call"). Otherwise the title is rebuilt from the
+    spoken words the way the rules organizer would, so "Call Dad" for "call
+    Mom tomorrow at 6 pm" becomes "Call Mom".
+  - **Command phrases.** "Add this to my stack", "remind me" and "baad mein
+    dekhna" are never items of their own. If the rules organizer heard such a
+    command over most of an item's words, the spoken command sets the item's
+    kind (Later or Reminder), and the reason quotes what was heard.
+  - **Dates and times** come only from `SpokenDateParser`, run on the whole
+    action clause containing the quote. "Remind me tomorrow to call mom at
+    6 pm" quoted as "call mom at 6 pm" is tomorrow at 6 pm. A time on a
+    different action never supplies a missing time, even in the same sentence.
+    Notes never get dates.
+  - **Lists.** A list must already exist or be named in the transcript.
+  - **Repeated words.** For a short quote such as "stretch" said twice, the
+    verifier checks each occurrence. A time phrase copied from one action can
+    distinguish it from the other ("tomorrow at 9 am" versus "tomorrow at
+    9 pm"). If the occurrence is still ambiguous, the suggestion is listed
+    under **Not filed**. Two competing clocks on one action ("at 9 am or at
+    9 pm") do not verify two occurrences: neither organizer schedules an alert.
+    Only overlapping evidence with the same kind, title, list and time is merged.
+
+### Items and reminders
+
+| Kind | Said, for example | Filed as |
+| --- | --- | --- |
+| **Task** | "I need to buy milk", "call the plumber tomorrow at 9", "add eggs to my groceries list" | An open task in the named list (otherwise the Inbox), optionally due on a date or at a date and time |
+| **Note / idea** | "Idea for the app: …" | A note; never dated |
+| **Later** | "add this to my stack", "look at this later", "baad mein dekhna", "बाद में देखना" | The Later stack |
+| **Reminder** | "remind me to call mom tomorrow at 6 pm", "kal shaam 5 baje yaad dilana" | A dated item with a local notification at that time; with no time, the item asks **Pick a time** |
+
+- **Dates** (`SpokenDateParser`, English and Hinglish in both scripts):
+  - **Days:** today/aaj, tonight, tomorrow/kal, the day after
+    tomorrow/parso, weekdays (a bare or "next" weekday is the coming one, never
+    today), next week, the weekend, and dates such as "5 March".
+  - **Times:** "at 5 pm", "5:30", "half past five", "saade 5 baje", "in 2
+    hours", noon and midnight. Day parts such as morning/subah and
+    evening/shaam set the hour.
+  - **Defaults:** a bare hour 1–7 means PM and 8–11 means AM. "Kal" means
+    tomorrow. A time with no day that has already passed means tomorrow.
+  - **Repeats:** a repeating phrase ("every Monday", "har roz", "रोज़") is not a
+    date. It qualifies the action, even when it comes before the clock:
+    "remind me daily to stretch at 9 am", "roz paani peene ke liye subah 9
+    baje" and "at 9 am every Monday" all stay undated in both organizers. A
+    separate command in the same utterance keeps its own one-off time. There
+    are no repeating items yet.
+- **Reminders** are local notifications only.
+  - **When:** they are scheduled as soon as the capture is organized, including
+    on a locked iPhone. There is one per open reminder with a future time, up
+    to the iOS limit of 64.
+  - **Edits apply at once.** Completing, deleting, re-filing or rescheduling a
+    reminder removes or replaces its notification in the same change, and
+    leaving the app finishes any notification update under a short background
+    task, so an alert never fires for a reminder that is already done or moved.
+    The latest edit wins: an update still waiting for iOS is checked against it
+    before and after iOS takes it, so it can't bring back a deleted reminder or
+    an earlier time, and leaving the app waits for updates still on their way.
+    A reminder deleted or forgotten while its capture was still being filed
+    isn't scheduled, nor is one whose "At a time" was cleared meanwhile. Only
+    a reminder said while locked, whose capture is still waiting for unlock,
+    is scheduled before the organized list includes it.
+  - **What shows:** the notification text is the reminder's title. iOS's Show
+    Previews setting decides whether it appears on the Lock Screen.
+  - **Permission:** iOS can ask only while the app is on screen. It asks right
+    after a reminder captured in the app, or the next time Phone Memory opens
+    after one captured from the Lock Screen, a control or Siri; until then the
+    Live Activity says "Open Phone Memory once to allow reminder alerts". When
+    notifications are off, the card says so.
+  - **Time Sensitive.** The user asked for each reminder at its time, so its
+    notification is Time Sensitive: iOS delivers it at once rather than in the
+    scheduled summary, also during a Focus that allows Time Sensitive
+    notifications (the default), and keeps it on the Lock Screen for an hour.
+    No other notification is Time Sensitive. When Time Sensitive is off for
+    Phone Memory (Settings › Apps › Phone Memory › Notifications), iOS delivers
+    reminders like other notifications. The app schedules them the same way
+    either way, and Capture settings says which applies. Reminders still
+    pending from an earlier build are replaced the next time the app
+    reconciles them.
+  - **Entitlements:** Time Sensitive notifications
+    (`com.apple.developer.usernotifications.time-sensitive`) on the app only;
+    none for push.
+
+### Organized store
+
+- **Lists and tasks.** A fresh install has Inbox, Personal, Work and Groceries.
+  A list holds tasks with notes, nested subtasks and an optional due date or
+  date and time; all are editable in the item editor. Lists can be created,
+  renamed and deleted; a deleted list's tasks move to the Inbox or go with it.
+  The Inbox can't be deleted.
+- **Completion.** Completing a task completes its subtasks; reopening a
+  subtask reopens its parents.
+- **Re-filing.** Only tasks show subtasks, so re-filing a task as a note, a
+  Later item or a reminder moves its subtasks into its list (or the Inbox) as
+  tasks of their own, and a subtask re-filed that way leaves its parent and
+  shows on its own. Re-filing a task to another list takes its subtasks along.
+- **Storage.** One AES-GCM file, `organizer.enc`, under Complete Protection
+  (class A), with its own key in a `WhenUnlockedThisDeviceOnly` Keychain item.
+  Edits are saved 0.6 seconds after the last change and when the app leaves the
+  screen, not on every keystroke. Undo keeps the last 20 changes.
+- **Unreadable files.** A file that can't be decrypted or decoded is never
+  overwritten or reseeded. The app explains why and offers **Retry** or **Keep a
+  copy and start fresh**, which first moves it aside
+  (`organizer-unreadable-<time>.enc`). Default lists are created only when
+  there is no file at all.
+
+### Access points
+
+Every access point is an explicit gesture. None starts listening on launch,
+unlock or a notification.
+
+| Where | What |
+| --- | --- |
+| **Action button** | Settings › Action Button › **Controls** › **Capture thought** (or **Add to Later stack**); or › **Shortcut** › a Phone Memory shortcut. Press to start; press again to stop. |
+| **Control Center and Lock Screen controls** | **Capture thought** and **Add to Later stack** (`ControlWidget`); while listening they read **Stop & organize**. |
+| **Siri, Spotlight and Shortcuts** | The App Shortcuts **Capture a thought**, **Add to my Later stack** and **Show my Later stack**, with phrases such as "Capture a thought in Phone Memory", "Add this to my stack in Phone Memory" and "What's in my Later stack in Phone Memory". They need no Siri entitlement. |
+| **Home Screen widget** | Small: a capture button and the Later count. Medium: also **Add to Later** and the Later, open task and due-today counts. |
+| **Lock Screen widgets** | Circular, rectangular and inline. The circular and rectangular widgets open the app straight into listening; the inline widget opens the Later stack. Counts show once the app has read the organized items while unlocked. |
+| **Live Activity** | Lock Screen and Dynamic Island while capturing, with **Stop**. Afterwards it shows what was heard and where it went, for 60 seconds. |
+| **Links** | `phonememory://capture`, `phonememory://capture?mode=later`, `phonememory://later`, `phonememory://item/<id>`. |
+
+- The capture shortcuts and controls run an `AudioRecordingIntent` that is also
+  a `LiveActivityIntent`. On iOS 26, they listen without opening the app
+  (`.background`) and bring it forward only when iOS requires it, for example
+  for the first microphone prompt; on iOS 18 they ask the user to open the app
+  for that instead.
+- iOS lets an app in the background or behind the Lock Screen start a Live
+  Activity only from a `LiveActivityIntent`, and it ends an
+  `AudioRecordingIntent` that records without a Live Activity. So the Live
+  Activity starts before the microphone. If Live Activities are off for Phone
+  Memory, these intents don't record; they say so and point to the microphone
+  in the app, which still works.
+- A Home Screen button or control binds its action when rendered: **Capture**
+  and **Add to Later** only start; **Stop** only stops the identified capture.
+  The Live Activity's Stop is bound to the same capture. A delayed or repeated
+  Stop, including after process death, never starts audio or stops a replacement.
+  The snapshot carries an opaque per-capture ID, not words. A Stop without an
+  ID does nothing. Explicit capture shortcuts (including via the Action
+  button) toggle the current capture; the Action button's Controls option
+  uses the control's bound action.
+- One capture runs at a time. A start request while the previous thought is
+  still being organized starts nothing and says "Still filing your last
+  thought. Press again in a moment."; the in-app button shows a spinner instead.
+  Once an unlocked filing is on disk, Stop waits at most three seconds for
+  reminder settings, permission and scheduling. If iOS hasn't replied, the
+  app confirms the filing, says "Reminder alerts aren't confirmed yet", and
+  accepts the next capture. An add that iOS rejects isn't reported as
+  scheduled either. A late request still checks the current reminder
+  time and ownership before and after adding: clearing a time or forgetting a
+  capture can't leave an obsolete notification pending.
+- The widget extension reads only a content-free snapshot (counts and capture
+  state) from the App Group `group.dev.phonememory.ios`.
+- **Signing.** The app needs a paid Apple Developer Program team, because a
+  free Personal Team can't sign Time Sensitive notifications. The app's
+  entitlements are the App Group and Time Sensitive notifications; the widget
+  extension has only the App Group. There is exactly one extension
+  (`PhoneMemoryWidgets`).
+
+### Locked capture
+
+The main path is the Action button or a Lock Screen control on a **locked**
+iPhone. The organized items, the vault journal and the keys that open them stay
+under Complete Protection and can't be read then. A locked capture is still
+confirmed at once, its reminders are set at once, and it isn't lost if the app
+is closed before unlock:
+
+1. **Listening starts** in the app's process without unlocking: the haptic, the
+   microphone indicator and the Live Activity.
+2. **Checkpoints.** What was heard so far is sealed to the vault's public key
+   every 4 seconds and staged under Complete Unless Open (class B). Each
+   checkpoint is numbered. At the merge, a staged copy replaces the vault's copy
+   only if it is newer: a later checkpoint, or the finished transcript in place
+   of a checkpoint. A finished transcript is never replaced, and a newer copy
+   of a checkpoint the user corrected keeps the correction (see Spoken
+   capture). A copy staged by an earlier version, which isn't numbered, never
+   replaces the vault's different copy, because which is newer can't be known:
+   if its words aren't already at the start of the vault's copy, it is kept
+   as a separate transcript in Notebook. Neither version is organized or
+   alerted automatically: at unlock the capture's card needs a look ("Two
+   versions of it were recovered after an update, and which is newer can't be
+   told, so nothing was filed. Both are in Notebook: check them, then organize
+   it."), with no items, and a reminder set from it while locked is withdrawn.
+   A staged file is deleted only after
+   the journal that holds it is written, and a forgotten transcript leaves a
+   content-free tombstone, so a leftover copy can't bring it back.
+3. **Organizing.** At Stop, the selected organizer runs in memory. Spoken list
+   names are matched against the default lists for display, then against the
+   real lists when the capture is filed.
+4. **Reminders** are scheduled immediately as local notifications, so they fire
+   even if the iPhone isn't unlocked first. The exception is a capture
+   corrected in Notebook while it was spoken or organized (see Spoken
+   capture), which waits for unlock.
+5. **Staging.** The organized result is sealed to the vault's public key and
+   staged (`sealed-while-locked/<id>.sealed`, class B). A content-free entry
+   joins the pending queue (Complete Until First User Authentication, class C).
+6. **Confirmation.** The Live Activity shows what was heard (up to 160
+   characters) and each item with where it will go, for example "Call mom ·
+   Reminder · tomorrow 6:00 PM". It reads "Filed. Moves into your lists when you
+   unlock." An alert-permission warning supplements, never replaces, that
+   confirmation. If the notification service takes more than three seconds
+   after sealing, the app reports that reminder alerts aren't confirmed yet.
+   The request continues with the usual reminder ownership checks; neither
+   the filed result nor the next capture waits for its reply.
+   This content on the Lock Screen is at the owner's request; turning
+   off Live Activities for Phone Memory hides it.
+7. **Filing at unlock.** At the next unlocked launch or foregrounding, the
+   staged result is filed with the same item ids, so its reminders aren't
+   scheduled twice. If unlock occurs while Stop still owns that capture, the
+   unlock pass skips it; releasing it for filing retries that sealed result
+   automatically, without a second unlock or tap. A capture that was saved but
+   not organized (the app closed mid-organize) is organized then, with the
+   time it was said, so "tomorrow" keeps its meaning. Its reminders are
+   scheduled at that point. So is a
+   staged result whose words no longer match the vault's copy (a correction
+   was kept at the merge): it is organized again from the vault's copy, and
+   the reminders set while locked are replaced. While later words are still
+   waiting to be merged, the capture waits too; it is never organized from the
+   older copy. If they still can't be merged a week after it was said, it
+   stops waiting: its card needs a look ("Its last words couldn't be added to
+   Notebook, so it wasn't organized from the earlier ones"), with no items or
+   reminders, until the transcript is checked and organized from the card. A
+   capture forgotten meanwhile is dropped.
+
+Only the durable write into the organized store and vault waits for unlock. A
+kill loses at most the last 4 seconds of speech. A capture before the app's
+first unlocked launch after install fails with a clear message, because the
+vault's public key doesn't exist yet. After a reinstall, where iOS keeps the
+Keychain items but not the files, the public key is rebuilt from the kept
+private key so locked capture keeps working. Notification permission can't be
+requested while locked: until the app has been opened once and permission
+given, a locked capture's reminder is filed without an alert, and it is
+scheduled then.
+
+**Validation status.** Simulator-only, on an iPhone 17 Pro simulator with iOS
+26.5:
+
+- **Tests.** Unit tests in `apple/MemoryCore` cover the rules organizer, date
+  parsing, the verifier, the store and locked staging. Tests hosted in the iOS
+  app run the production capture filer with test folders, a stand-in
+  notification center and no microphone: a failed organizer write shows its
+  error and schedules nothing, then the next launch files it once with one
+  reminder; a capture that couldn't be noted for later says it won't be
+  organized automatically, and isn't; words still changing after 3 runs, and
+  later words that never reach Notebook, are never organized from older
+  words; a forgotten capture is dropped. Each item they file is checked to
+  cite the words it came from: two versions recovered after an update are both
+  kept and neither is filed or alerted until checked; a later hearing that
+  doesn't fit a correction is kept for review but not filed; a capture
+  corrected while spoken and stopped while locked alerts only after unlock,
+  from the correction, while an uncorrected locked capture alerts at once;
+  a capture corrected while the organizer runs (paused in the test), then
+  locked, requests nothing until unlock and then only the correction, once
+  across relaunches, or nothing if it is forgotten first; one that only locks
+  meanwhile alerts at once, and one corrected without a lock is filed from the
+  correction; a correction saved just before protected data goes away (the
+  test key store locks between the vault write and Notebook's reread) never
+  requests the older words: it is filed from the correction, or, locked,
+  waits and files only the correction after a relaunch; a correction whose
+  vault write fails leaves the capture filed from the words it kept, even
+  after Notebook saves again and across a relaunch;
+  and **Organize with rules** with the organizer's folder unwritable reports
+  the error and changes no card or reminder. App-hosted intent tests use a
+  no-audio double: a Stop rendered from a 12-second-old snapshot calls neither
+  start nor stop on a fresh idle coordinator or a replacement capture. Matching
+  Stops, genuine Starts in both modes and capture shortcuts exercise the same
+  production intent dispatch. These tests do not exercise WidgetKit rendering,
+  OS delivery of a cached button or the physical Action button.
+  A UI test tour drives
+  every screen, the widget and control galleries, Spotlight, a simulated locked
+  capture and a kill before unlock. It also presses the **Capture thought**
+  control in Control Center over the Lock Screen, with the lock simulated, and
+  stops one capture with the control and one with the Live Activity's
+  **Stop**. It checks that allowing the microphone doesn't start listening,
+  and, through DEBUG-only launch arguments, that a microphone change stops and
+  files a capture and that a speech engine starting too late can't stop the
+  next capture. A reminder that comes due on the Simulator's Lock Screen is
+  shown as Time Sensitive; after Time Sensitive is switched off for Phone
+  Memory in Settings, Capture settings says so and the next reminder is shown
+  as an ordinary notification.
+- **Speech input.** The Simulator can't run Apple's on-device speech models,
+  so a DEBUG-only launch argument replays transcripts produced on the Mac host
+  by the same recognizer code.
+- **Apple Intelligence** was validated with the app's organizer code on the
+  macOS 27 host. In the iOS 26.5 Simulator the model reports available, but
+  every generation fails (`GenerationError` -1) because its guardrail assets
+  are missing; Automatic then files with the rules and says so.
+
+**Rendered control regression (iPhone 17 Pro Simulator, iOS 27.2).** With
+synthetic WAV input, transcript replay and simulated protection, the installed
+Control Center control started a capture and its rendered Stop ended it.
+SpringBoard showed the filed items and unlock confirmation on the Lock Screen;
+the next capture stopped from its Live Activity and the app showed the filing
+after unlock. Delayed notification replies and undecided permission are tested
+separately in the app-hosted filer tests. This is not a hardware lock test.
+
+**Physical iPhone only:**
+
+- the Action button, and the Lock Screen control on a really locked iPhone
+  (Data Protection on, Face ID not yet passed) through a background
+  `AudioRecordingIntent`;
+- the real microphone and speech-recognition prompts, and a real microphone
+  change (a wired or Bluetooth headset) during a capture;
+- haptics and the Dynamic Island;
+- notification delivery while locked, and Time Sensitive reminders coming
+  through a Focus and the scheduled summary;
+- real Data Protection classes;
+- Apple Intelligence on iOS 27 for English (India);
+- `SpeechTranscriber` model downloads;
+- paid-team signing of the App Group and Time Sensitive entitlements.
+
 ## Pluggable intelligence providers
 
 ### Always on the device
@@ -489,7 +978,9 @@ as the user or compromise the OS or keystore.
   hold the unwrapped session key only in memory during capture and release it
   on pause, interruption or stop. The separate ASR worker can read sealed pending
   chunks, not the journal. Unlocking alone never starts or resumes recording.
-- **Correct:** Publish a new revision and immediately invalidate old search
+- **Correct:** Publish a new revision once it is written, and from then on
+  treat it as current even if reading the store back fails; a write that fails
+  publishes nothing. Immediately invalidate old search
   hits, embeddings, citations, insights, Episode Cards, Daily Digests,
   displayed/cached answers and unsent actions depending on the old one.
   Re-index/recompute from current sources. Never point an old citation at a

@@ -203,6 +203,21 @@ public protocol OnDeviceSpeechTranscriber: Sendable {
     func transcribe(aacData: Data, durationMs: Int64) async throws -> [Segment]
 }
 
+/// Streaming sibling of `OnDeviceSpeechTranscriber` for speak-to-organize (spec: Speech and organizers): audio is
+/// appended while the user speaks and the transcript is final when they stop. Implementations are
+/// LocalProvider only: audio and text never leave the device. `producerId` is recorded on the saved
+/// segment, like the batch transcriber's.
+public protocol LiveOnDeviceSpeechTranscriber: AnyObject, Sendable {
+    var producerId: String { get }
+    /// Short engine name shown on the capture card.
+    var engineLabel: String { get }
+    /// Called from the audio thread, in order.
+    func append(_ buffer: AVAudioPCMBuffer)
+    /// Ends the audio and returns the final transcript.
+    func finish() async throws -> String
+    func cancel()
+}
+
 /// Uses Apple on-device Speech recognition (`requiresOnDeviceRecognition = true`) when authorized and installed,
 /// never transmitting audio off-device.
 public final class AppleOnDeviceSpeechTranscriber: OnDeviceSpeechTranscriber {
@@ -489,6 +504,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
             let loaded = try vault.sources()
             isVaultLocked = false
             sources = loaded
+            lastReadRevisions = Dictionary(loaded.map { ($0.id, $0.revision) }, uniquingKeysWith: { max($0, $1) })
             try index.open()
             try index.syncSources(loaded)
             rebuildDerivedLayers(nowMs: nowMs)
@@ -526,6 +542,67 @@ public final class MemoryWorkspaceModel: ObservableObject {
         )
         try vault.saveSource(src)
         refreshAll()
+    }
+
+    /// Called after a source is forgotten (the organizer drops or un-cites what came from it).
+    public var onSourceForgotten: ((UUID) -> Void)?
+    /// Called with the source before and after a transcript correction (citations are re-anchored).
+    public var onSourceCorrected: ((Source, Source) -> Void)?
+    /// Sources corrected in Notebook since launch: only their ids, kept while the vault is locked, so a
+    /// capture finished on a locked iPhone knows its vault copy holds a correction it can't read yet.
+    public private(set) var correctedSourceIds = Set<UUID>()
+    /// Each source's revision when the vault was last read, or a correction to it was saved, kept while
+    /// it is locked, so work begun on a transcript can tell whether it changed in Notebook before the
+    /// iPhone locked.
+    public private(set) var lastReadRevisions: [UUID: Int64] = [:]
+
+    public enum QuickCaptureSaveResult: Equatable, Sendable {
+        case saved
+        /// Sealed to the vault's public key while protected data was unavailable; merged after unlock.
+        case stagedWhileLocked
+        /// Forgotten from the Notebook (where its checkpoint showed) before it was finished: not saved.
+        case forgotten
+    }
+
+    /// Saves the transcript of a spoken thought (`docs/product-spec.md`, Spoken capture). A correction made
+    /// to its checkpoint in the Notebook while it was being spoken is kept, so the copy in `sources` may
+    /// differ from `source`. While the iPhone is locked the source is sealed with the vault's public key and
+    /// merged on the next unlock.
+    @discardableResult
+    public func saveQuickCapture(_ source: Source) throws -> QuickCaptureSaveResult {
+        let text = source.segments.map(\.text).joined(separator: "\n")
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw VaultError.corruptedRecord("There is no text to save.")
+        }
+        guard text.utf8.count <= kMaxTextBytes else { throw VaultError.corruptedRecord("Text must fit in 16 KiB.") }
+        if vault.isUnlocked {
+            guard !vault.wasForgotten(source.id) else {
+                vault.discardStagedCopy(of: source)
+                return .forgotten
+            }
+            do {
+                try vault.saveFinishedCapture(source)
+                // A checkpoint sealed while it was being spoken is older than this copy (the merge would
+                // skip it anyway).
+                vault.discardStagedCopy(of: source)
+                refreshAll()
+                return .saved
+            } catch VaultError.locked, VaultError.keyUnavailable {
+                // Protected data went away mid-save: fall through to sealed staging.
+            }
+        }
+        try vault.stageSourceWhileLocked(source)
+        refreshAll()
+        return sources.contains(where: { $0.id == source.id }) ? .saved : .stagedWhileLocked
+    }
+
+    /// Seals the transcript of a thought that is still being spoken, without reloading the vault, so it
+    /// survives the app being closed (merged like any sealed capture at the next load). The finished
+    /// capture's `saveQuickCapture` replaces it.
+    public func checkpointQuickCapture(_ source: Source) throws {
+        let text = source.segments.map(\.text).joined(separator: "\n")
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= kMaxTextBytes else { return }
+        try vault.stageSourceWhileLocked(source, isCheckpoint: true)
     }
 
     public func importFile(from url: URL, allowForgottenReimport: Bool = false) throws {
@@ -769,9 +846,16 @@ public final class MemoryWorkspaceModel: ObservableObject {
     }
 
     public func correctSegment(sourceId: UUID, segmentId: UUID, newText: String) throws {
-        _ = try vault.correctSegment(sourceId: sourceId, segmentId: segmentId, newText: newText)
+        let before = sources.first(where: { $0.id == sourceId })
+        let corrected = try vault.correctSegment(sourceId: sourceId, segmentId: segmentId, newText: newText)
+        // The saved correction is the transcript from now on, even if reading the vault back fails
+        // (protected data can go away right after the write): work begun on the older words must see it.
+        correctedSourceIds.insert(sourceId)
+        lastReadRevisions[sourceId] = max(lastReadRevisions[sourceId] ?? corrected.revision, corrected.revision)
+        if let i = sources.firstIndex(where: { $0.id == sourceId }) { sources[i] = corrected }
         coordinator.clearDerivedCaches()
         refreshAll()
+        if let before { onSourceCorrected?(before, corrected) }
         if let prev = lastAnswer {
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             let map = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
@@ -802,6 +886,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
         coordinator.clearDerivedCaches()
         lastAnswer = nil
         refreshAll()
+        onSourceForgotten?(id)
     }
 
     public func runSearch(query: String) {

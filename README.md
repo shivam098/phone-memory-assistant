@@ -18,7 +18,11 @@ Cards, Daily Digests, 1-day/7-day time-window Q&A with verified `EvidenceSpan`
 citations, and pluggable `LocalProvider` + BYOK `CloudProvider` (`Offline Only`,
 egress badges, zero silent fallback), verified in unit tests against shared
 `spec/fixtures/` JSON vectors. Speech and text model weights are imported
-separately. **Physical handset and device gates remain unverified**: OnePlus 8T
+separately. The iPhone app's first tab, **[Speak to organize](#try-speak-to-organize-iphone)**,
+turns a spoken thought into tasks, notes, Later items and reminders on the
+iPhone. It has an Action button and Lock Screen control, widgets, a Live
+Activity and App Shortcuts, and is validated in the iOS Simulator only.
+**Physical handset and device gates remain unverified**: OnePlus 8T
 validation (Step 1), physical iPhone validation, signed macOS distribution
 validation, battery measurements and Hindi/English/Hinglish recognition quality
 have not been run on attached hardware yet.
@@ -123,7 +127,99 @@ test data, not signed production distribution.
 (cd apple/MemoryCore && swift test)
 xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryiOS -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+xcodebuild test -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryiOS -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:PhoneMemoryiOSTests CODE_SIGNING_ALLOWED=NO
 ```
+
+The Xcode project is generated from `apple/project.yml` (`cd apple && xcodegen`).
+`PhoneMemoryiOSTests` runs in the app on a Simulator: it drives the production
+capture filer with test folders and a stand-in notification center, never the
+microphone. It also runs the widget/control and shortcut intents against a
+no-audio capture double, modeling an old Stop arriving after relaunch. These
+tests exercise dispatch, not the buttons iOS actually renders.
+`PhoneMemoryiOSUITests` is a Simulator screenshot tour, not a device
+test; the header of `ScreenshotTourTests.swift` lists its inputs.
+
+## Try speak to organize (iPhone)
+
+Say what you're thinking; the iPhone organizes it
+([spec](docs/product-spec.md#speak-to-organize)). Speech and organizing run on
+the device, audio is never saved, and every result shows which organizer filed
+it plus `Offline`.
+
+1. Install `PhoneMemoryiOS` from Xcode with your paid Apple Developer Program
+   team. A free Personal Team can't sign it: reminders are Time Sensitive, so
+   the app has the `com.apple.developer.usernotifications.time-sensitive`
+   entitlement as well as the App Group `group.dev.phonememory.ios`.
+   `PhoneMemoryWidgets` is the only extension and has only the App Group. Open
+   the app once while unlocked; this creates the keys that locked capture
+   needs.
+2. On **Speak**, tap the microphone and say, for example: "Remind me to call mom
+   tomorrow at 6 pm. I need to buy milk, and add this to my stack: read the
+   paper on Transformers." Tap again, or pause for 3 seconds, to stop. The first
+   tap asks for the microphone and speech recognition; after you answer, tap
+   the microphone again to start (allowing never starts listening by itself).
+   On iOS 26, Speak may first offer a one-time **Download speech model**.
+3. **Just captured** lists what was filed: a reminder "Call mom" tomorrow at
+   6:00 PM with a Time Sensitive notification, a task "Buy milk" in the Inbox,
+   and "Read the paper on Transformers" in the Later stack. Tap an item to edit
+   it (notes, subtasks, due date, list), use its menu to re-file it, or
+   **Undo** the capture. **You said** shows the transcript, which is also in
+   Notebook. Each reminder uses its own spoken time: two requests to stretch
+   tomorrow, one at 9 am and one at 9 pm, can both be filed. "Remind me
+   daily to stretch at 9 am" stays undated rather than firing once; a
+   separate one-off reminder in the same capture still gets its own time.
+4. Put it within reach:
+   - **Action button:** Settings › Action Button › Controls › **Capture
+     thought** (or **Add to Later stack**). Press to talk; press again to stop.
+   - **Lock Screen or Control Center:** add the **Capture thought** control.
+   - **Widgets:** **Capture a thought** for the Home Screen and the Lock
+     Screen.
+   - **Siri, Spotlight or Shortcuts:** "Capture a thought in Phone Memory", "Add
+     this to my stack in Phone Memory", "What's in my Later stack in Phone
+     Memory".
+
+   The Action button, controls and Siri listen only while Phone Memory's Live
+   Activity shows, so keep Live Activities on for it (Settings › Phone Memory).
+   With them off, tap the microphone in the app instead.
+   A widget, control or Live Activity showing **Stop** can stop only the
+   capture it showed. If that capture ended or the app relaunched, pressing
+   the old Stop won't start listening or stop a newer thought. Running a
+   capture shortcut (including from the Action button) still toggles.
+   Once your items are saved, a slow reminder service won't hold up the next
+   capture. If iOS hasn't replied within three seconds, Phone Memory confirms
+   the filing and says the alerts aren't confirmed yet.
+5. **Locked iPhone.** A capture from the Action button or a Lock Screen control
+   is organized at once, and the app requests its reminder alerts immediately.
+   The Live Activity confirms where the items will go when you unlock, even
+   if alerts need permission or iOS hasn't confirmed them yet. Closing the
+   app before unlock doesn't lose the items. If you unlock while Stop is
+   still finishing, the sealed items move into your lists automatically;
+   there's no need to unlock again or tap Organize.
+   If you corrected the words in Notebook while speaking or while they were
+   being organized, they can't be read while locked, so that capture is
+   organized, and alerts, after you unlock. A saved correction counts even if
+   the iPhone locks a moment later: nothing is filed or alerted from the older
+   words. If Save Correction fails, Notebook shows the error and keeps your
+   edit open so you can retry or cancel.
+
+Settings (the sliders button on Speak, or More › Capture settings):
+
+- **Language:** English (India) or Hindi + English.
+- **Silence auto-stop:** Off, 2, 3 or 5 seconds.
+- **Organizer:** Automatic, Apple Intelligence only or Rules only. Automatic
+  uses Apple Intelligence where it supports the language, otherwise the rules,
+  and says which.
+- **Haptics.**
+- **Reminder notifications:** whether they're on and Time Sensitive. Reminders
+  are always scheduled as Time Sensitive; to have them arrive like other
+  notifications, turn off Settings › Apps › Phone Memory › Notifications ›
+  **Time Sensitive Notifications**.
+
+**Organized** holds the lists (create, rename, delete; tasks with subtasks),
+the Later stack and reminders. Re-filing a task as a note, Later item or
+reminder turns its subtasks into tasks of their own in the same list. The earlier features remain: **Notebook**,
+**Ask**, and under **More** the Dictaphone and Companion recorder, Digest &
+cards, and Providers.
 
 ## Product direction
 
