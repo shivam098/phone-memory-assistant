@@ -36,7 +36,7 @@ struct CaptureLiveActivityWidget: Widget {
                         }
                         Spacer(minLength: 0)
                         if context.state.isListening {
-                            StopCaptureButton()
+                            StopCaptureButton(captureID: context.attributes.captureID)
                         }
                     }
                     .padding(.horizontal, 4)
@@ -93,7 +93,7 @@ struct CaptureLockScreenView: View {
             }
             Spacer(minLength: 0)
             if context.state.isListening {
-                StopCaptureButton()
+                StopCaptureButton(captureID: context.attributes.captureID)
             }
         }
         .padding(14)
@@ -234,8 +234,10 @@ struct CaptureElapsedText: View {
 }
 
 struct StopCaptureButton: View {
+    let captureID: UUID?
+
     var body: some View {
-        Button(intent: StopCaptureIntent()) {
+        Button(intent: StopCaptureIntent(captureID: captureID)) {
             Label("Stop", systemImage: "stop.fill")
                 .font(.callout.weight(.semibold))
                 .padding(.horizontal, 14)
