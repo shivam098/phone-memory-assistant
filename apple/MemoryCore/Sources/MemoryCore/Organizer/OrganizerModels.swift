@@ -504,4 +504,26 @@ extension Source {
             segments: [Segment(order: 0, text: text, provenance: .localAsr, producer: producer, startMs: 0, endMs: durationMs)]
         )
     }
+
+    /// The words a spoken capture is organized from. A capture is one recognized segment; when the
+    /// finished hearing couldn't take the user's correction of an earlier copy, the vault keeps it as
+    /// a separate segment after the corrected one (`EncryptedVault.keepingCorrections`). That later
+    /// hearing is another version of the same thought, kept for review: it is never organized, so a
+    /// capture never files two versions of one request. Correcting it in Notebook makes it the user's
+    /// words too. Other sources are organized whole.
+    public var authoritativeSegments: [Segment] {
+        guard origin == .quickCapture,
+              let lastCorrected = segments.lastIndex(where: { $0.provenance == .userCorrected }) else { return segments }
+        return Array(segments[...lastCorrected])
+    }
+
+    /// `authoritativeSegments` as the organizer reads them.
+    public var authoritativeText: String {
+        authoritativeSegments.map(\.text).joined(separator: "\n")
+    }
+
+    /// A later hearing kept beside the user's correction for review (see `authoritativeSegments`).
+    public var unmatchedHearing: [Segment] {
+        Array(segments.dropFirst(authoritativeSegments.count))
+    }
 }

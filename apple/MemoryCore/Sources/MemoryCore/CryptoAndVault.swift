@@ -514,7 +514,7 @@ public final class EncryptedVault: @unchecked Sendable {
         let kept = [current.segments.map(\.text), current.segments.map { $0.priorText ?? $0.text }]
             .map { $0.joined(separator: "\n") }
         if kept.contains(where: { Self.startsWithWords(words, $0) }) { return false }
-        let copyId = Self.derivedId(legacy.id, "legacy-staged-copy")
+        let copyId = Self.legacyStagedCopyId(of: legacy.id)
         guard sourcesMap[copyId] == nil, !forgottenIds.contains(copyId) else { return false }
         var copy = legacy
         copy.id = copyId
@@ -523,6 +523,12 @@ public final class EncryptedVault: @unchecked Sendable {
         }
         sourcesMap[copyId] = copy
         return true
+    }
+
+    /// The id of the separate Notebook transcript holding a source's unnumbered staged copy (see
+    /// `keepLegacyCopyLocked`). While both are in the vault, which words are the source's is unknown.
+    public static func legacyStagedCopyId(of id: UUID) -> UUID {
+        derivedId(id, "legacy-staged-copy")
     }
 
     /// Whether `text` begins with all of `words`, ending at a word boundary.
@@ -550,7 +556,8 @@ public final class EncryptedVault: @unchecked Sendable {
     /// A newer hearing of a capture whose earlier copy the user corrected. The user's words are kept
     /// and words heard after them are added. If the recognizer has since changed the corrected words
     /// (or words before them), the corrected copy is kept as it is and the new hearing follows it as a
-    /// separate segment, so neither is lost. Without a correction the newer hearing is used as it is.
+    /// separate segment, so neither is lost; that segment is only for review (it is never organized,
+    /// see `Source.authoritativeSegments`). Without a correction the newer hearing is used as it is.
     static func keepingCorrections(of corrected: Source, heard: Source) -> Source {
         guard let lastCorrected = corrected.segments.lastIndex(where: { $0.provenance == .userCorrected }),
               !heard.segments.isEmpty else { return heard }

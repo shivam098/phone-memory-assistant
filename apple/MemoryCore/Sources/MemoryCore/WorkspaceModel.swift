@@ -547,6 +547,9 @@ public final class MemoryWorkspaceModel: ObservableObject {
     public var onSourceForgotten: ((UUID) -> Void)?
     /// Called with the source before and after a transcript correction (citations are re-anchored).
     public var onSourceCorrected: ((Source, Source) -> Void)?
+    /// Sources corrected in Notebook since launch: only their ids, kept while the vault is locked, so a
+    /// capture finished on a locked iPhone knows its vault copy holds a correction it can't read yet.
+    public private(set) var correctedSourceIds = Set<UUID>()
 
     public enum QuickCaptureSaveResult: Equatable, Sendable {
         case saved
@@ -840,6 +843,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
     public func correctSegment(sourceId: UUID, segmentId: UUID, newText: String) throws {
         let before = sources.first(where: { $0.id == sourceId })
         let corrected = try vault.correctSegment(sourceId: sourceId, segmentId: segmentId, newText: newText)
+        correctedSourceIds.insert(sourceId)
         coordinator.clearDerivedCaches()
         refreshAll()
         if let before { onSourceCorrected?(before, corrected) }

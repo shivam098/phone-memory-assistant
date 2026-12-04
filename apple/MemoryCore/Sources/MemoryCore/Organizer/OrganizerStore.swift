@@ -882,21 +882,10 @@ public final class OrganizerStore: ObservableObject {
         source: Source,
         now: Date
     ) -> (items: [OrganizedItem], listNames: [UUID: String]) {
-        let segment = source.segments.first
-        let segmentLength = segment?.text.unicodeScalars.count ?? 0
         var items: [OrganizedItem] = []
         var listNames: [UUID: String] = [:]
         for c in output.candidates {
-            var evidence: EvidenceSpan?
-            if let segment, c.evidenceRange.lowerBound >= 0, c.evidenceRange.upperBound <= segmentLength, !c.evidenceRange.isEmpty {
-                evidence = EvidenceSpan(
-                    source: source.id,
-                    revision: source.revision,
-                    segment: segment.id,
-                    from: c.evidenceRange.lowerBound,
-                    until: c.evidenceRange.upperBound
-                )
-            }
+            let evidence = citation(of: c.evidenceRange, in: source)
             let item = OrganizedItem(
                 kind: c.kind,
                 listId: nil,
@@ -917,6 +906,29 @@ public final class OrganizerStore: ObservableObject {
             items.append(item)
         }
         return (items, listNames)
+    }
+
+    /// The words an organizer cited, as a span of the segment they start in. The organizer read the
+    /// segments joined by newlines (`Source.authoritativeText`), so `range` counts Unicode scalars
+    /// across them; words running on into the next segment are cited up to the end of the first.
+    static func citation(of range: Range<Int>, in source: Source) -> EvidenceSpan? {
+        guard range.lowerBound >= 0, !range.isEmpty else { return nil }
+        var start = 0
+        for segment in source.segments {
+            guard range.lowerBound >= start else { return nil }
+            let end = start + segment.text.unicodeScalars.count
+            if range.lowerBound < end {
+                return EvidenceSpan(
+                    source: source.id,
+                    revision: source.revision,
+                    segment: segment.id,
+                    from: range.lowerBound - start,
+                    until: min(range.upperBound, end) - start
+                )
+            }
+            start = end + 1
+        }
+        return nil
     }
 
     /// Puts each task in the list it was said to go to (matching an existing list, or creating it) or

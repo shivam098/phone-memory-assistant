@@ -404,8 +404,15 @@ and control, and `phonememory://capture?mode=later`.
   so nothing was filed." A correction made to it there survives Stop: the
   finished words are fitted around the corrected ones, or, if they can't be
   lined up, follow them as a separate segment, so nothing heard or typed is
-  lost. The capture is organized from the vault's copy, never from older
-  words. A transcript corrected while it is being organized is organized again
+  lost. That segment is another hearing of the same thought, not a second
+  request: the capture is organized from the corrected words only, every item
+  cites them, and the card shows the other hearing as "Heard differently after
+  your correction, so not filed", kept in Notebook. If the iPhone locks after
+  such a correction and before Stop, the corrected words can't be read, so
+  nothing is organized or alerted from what was heard: the capture waits for
+  unlock ("You corrected it in Notebook while you spoke; it is organized from
+  your correction then."). The capture is organized from the vault's copy,
+  never from older words. A transcript corrected while it is being organized is organized again
   from the corrected words, up to 3 times. If its words are still changing
   after that, nothing is filed or scheduled from them: the result says "It
   changed in Notebook while it was being organized, so nothing was filed yet",
@@ -423,6 +430,13 @@ and control, and `phonememory://capture?mode=later`.
     says the capture is saved in Notebook but won't be organized automatically.
   - Reminders, widgets and other observers hear only about filings that are on
     disk; a failed write changes no reminder.
+  - Organizing again from a card (**Organize with rules**, **Try Apple
+    Intelligence again**) is written the same way before the card changes or
+    any reminder moves. If the write fails, the card stays as it was and shows
+    why ("Couldn’t save your organized items: … Nothing on this card changed;
+    try again."). It organizes the transcript as it now is in Notebook, so a
+    card that needs a look is resolved by checking or correcting the
+    transcript there, then organizing it from the card.
 - A capture record keeps the language, speech engine, trigger, organizer,
   reason, egress badge and any dropped suggestions, never audio.
 
@@ -623,14 +637,21 @@ is closed before unlock:
    capture). A copy staged by an earlier version, which isn't numbered, never
    replaces the vault's different copy, because which is newer can't be known:
    if its words aren't already at the start of the vault's copy, it is kept
-   as a separate transcript in Notebook. A staged file is deleted only after
+   as a separate transcript in Notebook. Neither version is organized or
+   alerted automatically: at unlock the capture's card needs a look ("Two
+   versions of it were recovered after an update, and which is newer can't be
+   told, so nothing was filed. Both are in Notebook: check them, then organize
+   it."), with no items, and a reminder set from it while locked is withdrawn.
+   A staged file is deleted only after
    the journal that holds it is written, and a forgotten transcript leaves a
    content-free tombstone, so a leftover copy can't bring it back.
 3. **Organizing.** At Stop, the selected organizer runs in memory. Spoken list
    names are matched against the default lists for display, then against the
    real lists when the capture is filed.
 4. **Reminders** are scheduled immediately as local notifications, so they fire
-   even if the iPhone isn't unlocked first.
+   even if the iPhone isn't unlocked first. The exception is a capture
+   corrected in Notebook while it was spoken (see Spoken capture), which waits
+   for unlock.
 5. **Staging.** The organized result is sealed to the vault's public key and
    staged (`sealed-while-locked/<id>.sealed`, class B). A content-free entry
    joins the pending queue (Complete Until First User Authentication, class C).
@@ -675,7 +696,14 @@ scheduled then.
   reminder; a capture that couldn't be noted for later says it won't be
   organized automatically, and isn't; words still changing after 3 runs, and
   later words that never reach Notebook, are never organized from older
-  words; a forgotten capture is dropped. A UI test tour drives
+  words; a forgotten capture is dropped. Each item they file is checked to
+  cite the words it came from: two versions recovered after an update are both
+  kept and neither is filed or alerted until checked; a later hearing that
+  doesn't fit a correction is kept for review but not filed; a capture
+  corrected while spoken and stopped while locked alerts only after unlock,
+  from the correction, while an uncorrected locked capture alerts at once;
+  and **Organize with rules** with the organizer's folder unwritable reports
+  the error and changes no card or reminder. A UI test tour drives
   every screen, the widget and control galleries, Spotlight, a simulated locked
   capture and a kill before unlock. It also presses the **Capture thought**
   control in Control Center over the Lock Screen, with the lock simulated, and

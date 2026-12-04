@@ -175,7 +175,15 @@ final class CaptureFiler {
             switch try workspace.saveQuickCapture(source) {
             case .forgotten: return dropForgotten(source.id)
             case .saved: saved = workspace.sources.first { $0.id == source.id } ?? source
-            case .stagedWhileLocked: saved = source
+            case .stagedWhileLocked:
+                guard !workspace.correctedSourceIds.contains(source.id) else {
+                    // Its correction in Notebook is in the vault, which can't be read until unlock:
+                    // nothing is organized or alerted from the words heard before then.
+                    return intentKept
+                        ? .savedForLater(note: Self.correctedWhileLockedNote)
+                        : .failed("\(Self.correctedWhileLockedReason) \(Self.notQueuedMessage)")
+                }
+                saved = source
             }
         } catch {
             if let earlierEntry { try? pending.append(earlierEntry) } else { try? pending.remove(sourceId: source.id) }
@@ -237,6 +245,9 @@ final class CaptureFiler {
 
     /// Said when a capture's words changed every time it was organized, so nothing was filed.
     static let supersededMessage = "It changed in Notebook while it was being organized, so nothing was filed yet."
+    /// Why a capture finished on a locked iPhone isn't organized before unlock.
+    static let correctedWhileLockedReason = "You corrected it in Notebook while you spoke, and your correction can't be read while your iPhone is locked, so nothing was organized or scheduled from it."
+    static let correctedWhileLockedNote = "You corrected it in Notebook while you spoke; it is organized from your correction then."
 
     /// Runs the organizer, then checks that the transcript it read is still the one in the vault: work
     /// for a transcript forgotten meanwhile is dropped, and a transcript corrected meanwhile is organized
@@ -253,7 +264,7 @@ final class CaptureFiler {
         while true {
             run += 1
             let outcome = await organize(
-                current.segments.map(\.text).joined(separator: "\n"),
+                current.authoritativeText,
                 mode,
                 store.isLoaded ? store.lists.map(\.title) : Self.lockedListNames,
                 preference,
@@ -267,7 +278,7 @@ final class CaptureFiler {
             }
             guard run < Self.maxReorganizeRuns else {
                 // Same words in a newer revision can be filed; changed words can't.
-                return latest.segments.map(\.text) == current.segments.map(\.text) ? .organized(outcome, current) : .superseded
+                return latest.authoritativeText == current.authoritativeText ? .organized(outcome, current) : .superseded
             }
             current = latest
         }
@@ -338,6 +349,17 @@ final class CaptureFiler {
 
     /// On the card of a capture whose last words never reached Notebook (see `processPending`).
     static let unmergedProblem = "Its last words couldn't be added to Notebook, so it wasn't organized from the earlier ones. Check the transcript, then organize it."
+    /// The card of a capture recovered beside a copy an earlier version of the app staged without
+    /// saying which is newer.
+    static let twoVersionsProblem = "Two versions of it were recovered after an update, and which is newer can't be told, so nothing was filed. Both are in Notebook: check them, then organize it."
+
+    /// Whether a copy staged by an earlier version of the app is kept beside the transcript in Notebook
+    /// (`EncryptedVault.legacyStagedCopyId`): which words are the capture's can't be known, so neither is
+    /// organized automatically.
+    private func hasTwoVersions(_ sourceId: UUID, in workspace: MemoryWorkspaceModel) -> Bool {
+        let copyId = EncryptedVault.legacyStagedCopyId(of: sourceId)
+        return workspace.sources.contains { $0.id == copyId }
+    }
 
     /// Files captures that couldn't be filed when they were said (spec: Locked capture). A result organized while
     /// locked is filed as it was (same items, so its reminders stay matched); the rest are organized
@@ -428,6 +450,13 @@ final class CaptureFiler {
                 lockedStage.remove(sourceId: sourceId)
                 continue
             }
+            if hasTwoVersions(sourceId, in: workspace) {
+                // Its card asks for a look; reminders set while locked go with the pending note.
+                guard store.commitDurably({ store.recordCaptureProblem(record, problem: Self.twoVersionsProblem) }) != nil else { return }
+                try? pending.remove(sourceId: sourceId)
+                lockedStage.remove(sourceId: sourceId)
+                continue
+            }
             let language = CaptureLanguage(rawValue: record.localeIdentifier) ?? settings.language
             let outcome: OrganizeOutcome
             let organized: Source
@@ -469,8 +498,9 @@ final class CaptureFiler {
         case locked
         case unreadable
         /// Organized from words that are no longer the transcript in the vault (a correction made to its
-        /// checkpoint was kept when it was merged, or it was corrected since): organized again from the
-        /// vault's copy, with the sealed record's details. The sealed result goes once that is filed.
+        /// checkpoint was kept when it was merged, or it was corrected since), or that may not be (a
+        /// second version was recovered beside it): handled like a capture without a sealed result, with
+        /// the sealed record's details. The sealed result goes once that is filed.
         case stale(CaptureRecord)
     }
 
@@ -495,7 +525,7 @@ final class CaptureFiler {
             }
         }
         if let current = workspace.sources.first(where: { $0.id == sourceId }),
-           current.segments.map(\.text) != result.source.segments.map(\.text) {
+           current.segments.map(\.text) != result.source.segments.map(\.text) || hasTwoVersions(sourceId, in: workspace) {
             return .stale(result.record)
         }
         guard store.commitDurably({ store.applyLockedCapture(result) }) != nil else { return .locked }
@@ -536,11 +566,19 @@ final class CaptureFiler {
         guard store.isLoaded else { return "Your iPhone locked. Try again after unlocking." }
         switch outcome {
         case .organized(let output, let reason):
-            guard store.replaceCaptureItems(captureId, output: output, source: organized, organizerReason: reason) != nil else {
-                return "Couldn't file what you said."
+            // On disk before the card changes or any reminder moves, like a first filing.
+            let refiled = store.commitDurably { () -> CaptureRecord? in
+                guard let stored = store.replaceCaptureItems(captureId, output: output, source: organized, organizerReason: reason) else {
+                    return nil
+                }
+                if let latest = workspace?.sources.first(where: { $0.id == organized.id }), latest.revision != organized.revision {
+                    store.handleSourceCorrected(old: organized, new: latest)
+                }
+                return stored
             }
-            if let latest = workspace?.sources.first(where: { $0.id == organized.id }), latest.revision != organized.revision {
-                store.handleSourceCorrected(old: organized, new: latest)
+            guard refiled != nil else {
+                guard store.capture(captureId) != nil else { return "That capture is gone." }
+                return "\(store.lastSaveError ?? "Couldn't file what you said.") Nothing on this card changed; try again."
             }
             return nil
         case .needsAttention(let problem):

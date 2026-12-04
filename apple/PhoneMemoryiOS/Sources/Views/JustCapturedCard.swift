@@ -53,6 +53,12 @@ struct JustCapturedCard: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("organizedAfterUnlock")
             }
+            if let unmatchedHearing {
+                Label("Heard differently after your correction, so not filed: “\(unmatchedHearing)”. It's kept in Notebook.", systemImage: "text.badge.xmark")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("unmatchedHearing")
+            }
 
             switch record.status {
             case .organized:
@@ -104,6 +110,14 @@ struct JustCapturedCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// Words heard after the user corrected this capture that didn't match the correction: kept in
+    /// Notebook for review, never organized (`Source.authoritativeSegments`).
+    private var unmatchedHearing: String? {
+        guard let source = workspace.sources.first(where: { $0.id == record.sourceId }) else { return nil }
+        let text = source.unmatchedHearing.map(\.text).joined(separator: "\n")
+        return text.isEmpty ? nil : text
     }
 
     private var summary: String {

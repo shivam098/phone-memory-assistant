@@ -220,6 +220,212 @@ final class CaptureFilerTests: XCTestCase {
         try await h.waitPastReconcile()
         XCTAssertEqual(h.center.added, [])
     }
+
+    // MARK: - Which words are the capture's
+
+    func testTwoRecoveredVersionsAreBothKeptAndNeitherIsFiled() async throws {
+        let h = harness!
+        var app = try h.launch()
+        let dan = "Remind me to call Dan tomorrow at 5 pm"
+        let jan = "Remind me to call Jan tomorrow at 5 pm"
+        let (source, record) = h.capture(dan)
+        try app.workspace.vault.saveSource(source)
+        try app.queue.append(h.entry(for: record))
+        // An earlier version of the app staged other words for it without saying which are newer, and
+        // sealed a result organized from the vault's words while locked.
+        var legacy = source
+        legacy.segments[0].text = jan
+        try h.stageLegacyCopy(legacy, in: app.workspace)
+        let sealed = OrganizerStore.prepareLockedCapture(
+            record,
+            output: RulesOrganizer(now: record.createdAt).organize(dan),
+            source: source,
+            now: Date()
+        )
+        try app.filer.lockedStage.write(sealed: app.workspace.vault.sealForUnlock(JSONEncoder().encode(sealed)), sourceId: source.id)
+        let lockedAlert = ReminderSync.identifierPrefix + (sealed.items.first?.id.uuidString ?? "")
+        let content = UNMutableNotificationContent()
+        content.body = sealed.items.first?.title ?? ""
+        try await h.center.add(UNNotificationRequest(identifier: lockedAlert, content: content, trigger: nil))
+
+        // The upgraded app launches.
+        app = try h.launch()
+        XCTAssertEqual(app.filer.pendingCount, 1)
+        await app.filer.processPending()
+        let card = try XCTUnwrap(app.store.captures.first { $0.sourceId == source.id })
+        XCTAssertEqual(card.status, .needsAttention)
+        XCTAssertEqual(card.problem, CaptureFiler.twoVersionsProblem)
+        XCTAssertEqual(app.store.items(forCapture: card.id), [], "no version is chosen")
+        XCTAssertEqual(app.store.captures.count, 1)
+        XCTAssertTrue(app.queue.all().isEmpty)
+        XCTAssertEqual(app.filer.pendingCount, 0)
+        XCTAssertEqual(
+            Set(app.workspace.sources.map { $0.segments.map(\.text) }),
+            [[dan], [jan]],
+            "both are in Notebook"
+        )
+        try await h.waitPastReconcile()
+        XCTAssertEqual(h.center.added, [lockedAlert], "no reminder for either name")
+        XCTAssertEqual(h.center.pendingIds, [], "the one set from the words it had while locked is withdrawn")
+
+        // Nothing is filed at the next launch either.
+        app = try h.launch()
+        await app.filer.processPending()
+        XCTAssertEqual(app.store.captures.map(\.id), [card.id])
+        XCTAssertEqual(app.store.items(forCapture: card.id), [])
+
+        // Having checked Notebook, the user corrects it and organizes it from its card.
+        let segment = try XCTUnwrap(app.workspace.sources.first { $0.id == source.id }?.segments.first)
+        try app.workspace.correctSegment(sourceId: source.id, segmentId: segment.id, newText: jan)
+        let message = await app.filer.reorganize(captureId: card.id, with: .rulesOnly)
+        XCTAssertNil(message)
+        let checked = try XCTUnwrap(app.workspace.sources.first { $0.id == source.id })
+        let item = try XCTUnwrap(app.store.items(forCapture: card.id).first)
+        XCTAssertEqual(app.store.items(forCapture: card.id).count, 1)
+        try assertCites(item, "Jan", segment: segment.id, in: checked)
+        try await h.waitPastReconcile()
+        XCTAssertEqual(h.center.pendingIds, [ReminderSync.identifierPrefix + item.id.uuidString])
+        XCTAssertEqual(Set(h.center.bodies.dropFirst()), [item.title], "only the checked words are alerted")
+    }
+
+    func testFinalWordsThatDontFitACorrectionAreKeptForReviewNotFiled() async throws {
+        let h = harness!
+        let app = try h.launch()
+        let (checkpoint, record) = h.capture("Remind me to call Dan tomorrow at 5 pm")
+        let segment = try h.correctWhileSpeaking(checkpoint, record: record, to: "Remind me to call Jan tomorrow at 5 pm", in: app)
+        // The finished hearing rephrased it, so the correction can't be fitted into it.
+        var finished = checkpoint
+        finished.segments[0].text = "Please remind me tomorrow at 5 pm to ring Dan"
+        let result = await app.filer.save(source: finished, record: record, language: .englishIndia)
+        app.filer.endCapture(sourceId: checkpoint.id)
+
+        guard case .filed(_, let items, _) = result else { return XCTFail("expected a filing, got \(result)") }
+        let saved = try XCTUnwrap(app.workspace.sources.first { $0.id == checkpoint.id })
+        XCTAssertEqual(
+            saved.segments.map(\.text),
+            ["Remind me to call Jan tomorrow at 5 pm", "Please remind me tomorrow at 5 pm to ring Dan"],
+            "both versions are in Notebook"
+        )
+        XCTAssertEqual(saved.unmatchedHearing.map(\.text), ["Please remind me tomorrow at 5 pm to ring Dan"])
+        XCTAssertEqual(items.count, 1, "one request, not one per version: \(items.map(\.title))")
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.kind, .reminder)
+        try assertCites(item, "Jan", segment: segment, in: saved)
+        try await h.waitPastReconcile()
+        h.assertOnlyAlerts([item])
+    }
+
+    func testCaptureCorrectedWhileSpokenWaitsForUnlockBeforeAnyAlert() async throws {
+        let h = harness!
+        let app = try h.launch()
+        let (checkpoint, record) = h.capture("Remind me to call Dan")
+        let segment = try h.correctWhileSpeaking(checkpoint, record: record, to: "Remind me to call Jan", in: app)
+        h.lock(app)
+        var finished = checkpoint
+        finished.segments[0].text = "Remind me to call Dan tomorrow at 5 pm"
+        let result = await app.filer.save(source: finished, record: record, language: .englishIndia)
+        app.filer.endCapture(sourceId: checkpoint.id)
+
+        guard case .savedForLater(let note) = result else { return XCTFail("expected it to wait for unlock, got \(result)") }
+        XCTAssertEqual(note, CaptureFiler.correctedWhileLockedNote)
+        XCTAssertEqual(QuickCaptureCoordinator.presentation(of: result, heard: finished.segments[0].text, store: app.store).outcome.phase, .savedWhileLocked)
+        try await h.waitPastReconcile()
+        XCTAssertEqual(h.center.added, [], "nothing is alerted from the words it heard")
+        XCTAssertEqual(app.filer.pendingCount, 1)
+
+        h.unlock(app)
+        await app.filer.processPending()
+        let saved = try XCTUnwrap(app.workspace.sources.first { $0.id == checkpoint.id })
+        XCTAssertEqual(saved.segments.map(\.text), ["Remind me to call Jan tomorrow at 5 pm"])
+        let card = try XCTUnwrap(app.store.captures.first { $0.sourceId == checkpoint.id })
+        XCTAssertEqual(card.status, .organized)
+        let items = app.store.items(forCapture: card.id)
+        XCTAssertEqual(items.count, 1)
+        try assertCites(try XCTUnwrap(items.first), "Jan", segment: segment, in: saved)
+        try await h.waitPastReconcile()
+        h.assertOnlyAlerts(items)
+        XCTAssertEqual(app.filer.pendingCount, 0)
+    }
+
+    func testUncorrectedLockedCaptureIsStillAlertedAtOnce() async throws {
+        let h = harness!
+        let app = try h.launch()
+        let (source, record) = h.capture("Remind me to stretch tomorrow at 6 pm")
+        h.lock(app)
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        guard case .filedWhileLocked(let sealed, let reminders) = result else {
+            return XCTFail("expected it organized while locked, got \(result)")
+        }
+        XCTAssertEqual(reminders, .scheduled(1))
+        let reminderId = ReminderSync.identifierPrefix + (sealed.items.first?.id.uuidString ?? "")
+        XCTAssertEqual(h.center.added, [reminderId], "scheduled before unlock")
+
+        h.unlock(app)
+        await app.filer.processPending()
+        let card = try XCTUnwrap(app.store.captures.first { $0.sourceId == source.id })
+        XCTAssertEqual(card.itemIds, sealed.items.map(\.id), "filed with the same items")
+        try await h.waitPastReconcile()
+        XCTAssertEqual(h.center.pendingIds, [reminderId])
+    }
+
+    // MARK: - Organizing again from a card
+
+    func testOrganizeWithRulesReportsADeniedWriteAndChangesNothing() async throws {
+        let h = harness!
+        var app = try h.launch()
+        let (source, record) = h.capture("Remind me to call Dan tomorrow at 5 pm")
+        try app.workspace.vault.saveSource(source)
+        app.workspace.refreshAll()
+        let card = try XCTUnwrap(app.store.commitDurably {
+            app.store.recordCaptureProblem(record, problem: "Apple Intelligence couldn't run.")
+        })
+        // The user checks the transcript in Notebook, fixes it, then taps "Organize with rules".
+        let segment = source.segments[0].id
+        try app.workspace.correctSegment(sourceId: source.id, segmentId: segment, newText: "Remind me to call Jan tomorrow at 5 pm")
+        try await h.waitPastReconcile()
+
+        let changesBefore = app.changes
+        try h.setWritable(h.organizerDir, false)
+        let message = await app.filer.reorganize(captureId: card.id, with: .rulesOnly)
+        let why = try XCTUnwrap(message, "a write that didn't happen isn't reported as success")
+        XCTAssertTrue(why.hasPrefix("Couldn’t save your organized items"), why)
+        XCTAssertTrue(why.hasSuffix("Nothing on this card changed; try again."), why)
+        XCTAssertEqual(app.store.capture(card.id)?.status, .needsAttention)
+        XCTAssertEqual(app.store.items(forCapture: card.id), [])
+        try await h.waitPastReconcile()
+        XCTAssertEqual(h.center.added, [])
+        XCTAssertEqual(app.changes, changesBefore, "reminder observers hear nothing")
+
+        // Reopened, the card is as it was; once the folder can be written, it is filed from the checked words.
+        try h.setWritable(h.organizerDir, true)
+        app = try h.launch()
+        XCTAssertEqual(app.store.capture(card.id)?.status, .needsAttention)
+        let retried = await app.filer.reorganize(captureId: card.id, with: .rulesOnly)
+        XCTAssertNil(retried)
+        let checked = try XCTUnwrap(app.workspace.sources.first { $0.id == source.id })
+        let items = app.store.items(forCapture: card.id)
+        XCTAssertEqual(items.count, 1)
+        let item = try XCTUnwrap(items.first)
+        try assertCites(item, "Jan", segment: segment, in: checked)
+        try await h.waitPastReconcile()
+        h.assertOnlyAlerts([item])
+
+        app = try h.launch()
+        XCTAssertEqual(app.store.capture(card.id)?.status, .organized, "on disk")
+    }
+
+    /// The item is a reminder whose title has `word` and whose citation is those words in `segment` of
+    /// the transcript as it is now.
+    private func assertCites(_ item: OrganizedItem, _ word: String, segment: UUID, in source: Source, line: UInt = #line) throws {
+        XCTAssertEqual(item.kind, .reminder, line: line)
+        XCTAssertTrue(item.title.contains(word), item.title, line: line)
+        let evidence = try XCTUnwrap(item.evidence, "every filed item cites what was said", line: line)
+        XCTAssertEqual(evidence.source, source.id, line: line)
+        XCTAssertEqual(evidence.segment, segment, line: line)
+        XCTAssertEqual(evidence.revision, source.revision, line: line)
+        let quote = try XCTUnwrap(evidence.resolve(in: source), line: line)
+        XCTAssertTrue(quote.contains(word), quote, line: line)
+    }
 }
 
 // MARK: - Test doubles
@@ -228,8 +434,11 @@ final class CaptureFilerTests: XCTestCase {
 @MainActor
 private final class FakeNotificationCenter: ReminderRequestCenter {
     private(set) var added: [String] = []
+    /// What each added notification says, in the same order.
+    private(set) var bodies: [String] = []
     private(set) var authorizationRequests = 0
     private var pending: [String: UNNotificationRequest] = [:]
+    var pendingIds: Set<String> { Set(pending.keys) }
 
     func settings() async -> (authorization: UNAuthorizationStatus, timeSensitive: UNNotificationSetting) {
         (.authorized, .enabled)
@@ -242,6 +451,7 @@ private final class FakeNotificationCenter: ReminderRequestCenter {
 
     func add(_ request: UNNotificationRequest) async throws {
         added.append(request.identifier)
+        bodies.append(request.content.body)
         pending[request.identifier] = request
     }
 
@@ -334,6 +544,8 @@ private final class Harness {
     }
 
     func cleanUp() {
+        DebugHooks.simulatedLock = false
+        keys.setDeviceLocked(false)
         for dir in writableAgain { try? setWritable(dir, true) }
         try? FileManager.default.removeItem(at: base)
         UserDefaults().removePersistentDomain(forName: defaultsSuite)
@@ -427,6 +639,50 @@ private final class Harness {
         let staged = workspace.vault.directory.appendingPathComponent("staged-sealed", isDirectory: true)
         try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
         try Data("not a sealed copy".utf8).write(to: staged.appendingPathComponent("\(source.createdAt)-\(source.id.uuidString).stage"))
+    }
+
+    /// A copy staged by an earlier version of the app: the bare transcript, not saying whether it was a
+    /// checkpoint.
+    func stageLegacyCopy(_ source: Source, in workspace: MemoryWorkspaceModel) throws {
+        let staged = workspace.vault.directory.appendingPathComponent("staged-sealed", isDirectory: true)
+        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
+        let sealed = try workspace.vault.sealForUnlock(JSONEncoder().encode(source))
+        try sealed.write(to: staged.appendingPathComponent("\(source.createdAt)-\(source.id.uuidString).stage"))
+    }
+
+    /// Starts a capture whose checkpoint shows in Notebook and is corrected there while it is still
+    /// spoken. Returns the corrected segment.
+    func correctWhileSpeaking(_ checkpoint: Source, record: CaptureRecord, to corrected: String, in app: LaunchedApp) throws -> UUID {
+        app.filer.beginCapture(sourceId: checkpoint.id)
+        app.filer.checkpoint(source: checkpoint, record: record)
+        app.workspace.refreshAll()
+        let segment = try XCTUnwrap(app.workspace.sources.first { $0.id == checkpoint.id }?.segments.first)
+        try app.workspace.correctSegment(sourceId: checkpoint.id, segmentId: segment.id, newText: corrected)
+        return segment.id
+    }
+
+    /// Protected data goes away, as when the iPhone locks.
+    func lock(_ app: LaunchedApp) {
+        DebugHooks.simulatedLock = true
+        keys.setDeviceLocked(true)
+        app.store.lock()
+        app.workspace.handleVaultLockTransition(locked: true)
+    }
+
+    func unlock(_ app: LaunchedApp) {
+        DebugHooks.simulatedLock = false
+        keys.setDeviceLocked(false)
+        app.workspace.handleVaultLockTransition(locked: false)
+        app.store.loadIfNeeded()
+    }
+
+    /// Every notification requested, and every one still pending, is one of `items`' (an identical
+    /// request sent twice replaces itself in iOS).
+    func assertOnlyAlerts(_ items: [OrganizedItem], line: UInt = #line) {
+        let ids = Set(items.map { ReminderSync.identifierPrefix + $0.id.uuidString })
+        XCTAssertEqual(Set(center.added), ids, line: line)
+        XCTAssertEqual(center.pendingIds, ids, line: line)
+        XCTAssertEqual(Set(center.bodies), Set(items.map(\.title)), line: line)
     }
 
     /// Past the reminder scheduler's debounced reconcile.

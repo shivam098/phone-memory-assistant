@@ -719,6 +719,7 @@ final class QuickCaptureWorkspaceTests: XCTestCase {
         var upgraded = try relaunched()
         XCTAssertEqual(upgraded.sources.first { $0.id == id }?.segments.map(\.text), ["buy"], "neither copy is guessed newer")
         let kept = try XCTUnwrap(upgraded.sources.first { $0.id != id })
+        XCTAssertEqual(kept.id, EncryptedVault.legacyStagedCopyId(of: id), "the capture can tell it has two versions")
         XCTAssertEqual(kept.segments.map(\.text), ["buy milk and eggs"])
         XCTAssertEqual(kept.createdAt, legacy.createdAt)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stagedDir.path), [])
@@ -794,7 +795,26 @@ final class QuickCaptureWorkspaceTests: XCTestCase {
         let note = UUID()
         _ = try correctedCheckpoint(note, heard: "call Dan", corrected: "call Jan")
         XCTAssertEqual(try ws.saveQuickCapture(spoken(note, "cool Dan at six")), .saved)
-        XCTAssertEqual(ws.sources.first { $0.id == note }?.segments.map(\.text), ["call Jan", "cool Dan at six"])
+        let both = try XCTUnwrap(ws.sources.first { $0.id == note })
+        XCTAssertEqual(both.segments.map(\.text), ["call Jan", "cool Dan at six"])
+        XCTAssertEqual(both.authoritativeText, "call Jan", "only the user's words are organized")
+        XCTAssertEqual(both.unmatchedHearing.map(\.text), ["cool Dan at six"], "the other hearing is kept for review")
+        XCTAssertEqual(ws.correctedSourceIds, [call, buy, note])
+    }
+
+    func testCitationsPointIntoTheSegmentTheWordsCameFrom() throws {
+        var source = Source.quickCapture(createdAt: Date(), text: "call Jan", producer: "t", durationMs: 900)
+        source.segments.append(Segment(order: 1, text: "buy milk", provenance: .userCorrected, producer: "t"))
+        source.revision = 3
+        // The organizer read "call Jan\nbuy milk".
+        let second = try XCTUnwrap(OrganizerStore.citation(of: 9..<17, in: source))
+        XCTAssertEqual(second.segment, source.segments[1].id)
+        XCTAssertEqual(second.revision, 3)
+        XCTAssertEqual(second.resolve(in: source), "buy milk")
+        XCTAssertEqual(OrganizerStore.citation(of: 0..<8, in: source)?.resolve(in: source), "call Jan")
+        XCTAssertEqual(OrganizerStore.citation(of: 5..<12, in: source)?.resolve(in: source), "Jan", "cut at its segment's end")
+        XCTAssertNil(OrganizerStore.citation(of: 8..<9, in: source), "the line break is nobody's words")
+        XCTAssertNil(OrganizerStore.citation(of: 17..<20, in: source))
     }
 
     func testReapplyingACorrectionToALaterHearing() {
