@@ -64,7 +64,8 @@ struct HomeCaptureWidgetView: View {
     let entry: CaptureEntry
     @Environment(\.widgetFamily) private var family
 
-    private var capturing: Bool { entry.snapshot.isCapturingNow(entry.date) }
+    private var captureIntent: RenderedCaptureIntent { RenderedCaptureIntent(snapshot: entry.snapshot, at: entry.date) }
+    private var capturing: Bool { captureIntent.isStop }
 
     var body: some View {
         switch family {
@@ -84,7 +85,7 @@ struct HomeCaptureWidgetView: View {
                 Spacer()
             }
             Spacer(minLength: 0)
-            Button(intent: ToggleCaptureIntent()) {
+            Button(intent: captureIntent) {
                 captureCircle(size: 64)
             }
             .buttonStyle(.plain)
@@ -98,7 +99,7 @@ struct HomeCaptureWidgetView: View {
     private var medium: some View {
         HStack(spacing: 14) {
             VStack(spacing: 8) {
-                Button(intent: ToggleCaptureIntent()) {
+                Button(intent: captureIntent) {
                     captureCircle(size: 72)
                 }
                 .buttonStyle(.plain)
@@ -111,7 +112,7 @@ struct HomeCaptureWidgetView: View {
                 }
                 countRow("checkmark.circle.fill", WidgetTheme.task, "Tasks", entry.snapshot.tasksOpen)
                 countRow("calendar", .orange, "Due today", entry.snapshot.dueToday)
-                Button(intent: ToggleCaptureIntent(laterStack: true)) {
+                Button(intent: RenderedCaptureIntent(startInLaterStack: true)) {
                     Label("Add to Later", systemImage: "tray.and.arrow.down.fill")
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 10)

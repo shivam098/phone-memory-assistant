@@ -27,7 +27,7 @@ final class CaptureLiveActivityController {
 
     var isRunning: Bool { activity != nil }
 
-    func start(mode: String, startedAt: Date) {
+    func start(mode: String, startedAt: Date, captureID: UUID) {
         endAllImmediately()
         self.startedAt = startedAt
         lastHeard = nil
@@ -39,7 +39,7 @@ final class CaptureLiveActivityController {
         let state = CaptureActivityAttributes.ContentState(phase: .listening, startedAt: startedAt)
         do {
             activity = try Activity.request(
-                attributes: CaptureActivityAttributes(modeLabel: mode),
+                attributes: CaptureActivityAttributes(modeLabel: mode, captureID: captureID),
                 content: ActivityContent(
                     state: state,
                     staleDate: startedAt.addingTimeInterval(SharedCaptureState.maxCaptureSeconds + 60)

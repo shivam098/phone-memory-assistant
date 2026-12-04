@@ -6,6 +6,7 @@ import Foundation
 struct SharedCaptureSnapshot: Codable, Equatable, Sendable {
     var isCapturing = false
     var captureStartedAt: Date?
+    var captureID: UUID?
     var captureIsLaterStack = false
     /// False while the organizer is locked or unreadable; widgets then show no numbers.
     var countsAvailable = false

@@ -5,7 +5,6 @@ import Foundation
 enum CaptureTriggerLabel {
     static let shortcut = "Siri, Shortcuts or Action button"
     static let control = "Control or widget"
-    static let liveActivity = "Live Activity"
     static let app = "In the app"
     static let link = "Link"
 }
@@ -62,9 +61,8 @@ struct AddToLaterStackIntent: AudioRecordingIntent, LiveActivityIntent {
     }
 }
 
-/// Behind the Control Center / Lock Screen / Action button control and the widget buttons.
-/// Pressing it again while listening stops the capture.
-struct ToggleCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
+/// The button's label and intent are formed from the same snapshot, not from state at tap time.
+struct RenderedCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Capture thought"
     static let description = IntentDescription("Starts or stops capturing a spoken thought.")
     static let isDiscoverable = false
@@ -75,16 +73,33 @@ struct ToggleCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
     @Parameter(title: "Later stack", default: false)
     var laterStack: Bool
 
+    @Parameter(title: "Stop", default: true)
+    var isStop: Bool
+
+    @Parameter(title: "Capture to stop")
+    var captureID: String?
+
     init() {}
 
-    init(laterStack: Bool) {
+    init(snapshot: SharedCaptureSnapshot, at date: Date = Date(), laterStack: Bool = false) {
+        isStop = snapshot.isCapturingNow(date)
+        captureID = isStop ? snapshot.captureID?.uuidString : nil
         self.laterStack = laterStack
+    }
+
+    init(startInLaterStack: Bool) {
+        isStop = false
+        laterStack = startInLaterStack
     }
 
     @MainActor
     func perform() async throws -> some IntentResult {
         #if !WIDGET_EXTENSION
-        try await CaptureIntentRunner.toggle(laterStack: laterStack, trigger: CaptureTriggerLabel.control, intent: self)
+        if isStop {
+            await CaptureIntentRunner.stop(captureID: captureID)
+        } else {
+            try await CaptureIntentRunner.start(laterStack: laterStack, trigger: CaptureTriggerLabel.control, intent: self)
+        }
         #endif
         return .result()
     }
@@ -96,12 +111,19 @@ struct StopCaptureIntent: LiveActivityIntent {
     static let description = IntentDescription("Stops listening and organizes what you said.")
     static let isDiscoverable = false
 
+    @Parameter(title: "Capture to stop")
+    var captureID: String?
+
     init() {}
+
+    init(captureID: UUID?) {
+        self.captureID = captureID?.uuidString
+    }
 
     @MainActor
     func perform() async throws -> some IntentResult {
         #if !WIDGET_EXTENSION
-        await CaptureIntentRunner.stop(trigger: CaptureTriggerLabel.liveActivity)
+        await CaptureIntentRunner.stop(captureID: captureID)
         #endif
         return .result()
     }

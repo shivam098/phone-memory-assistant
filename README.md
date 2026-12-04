@@ -133,7 +133,10 @@ xcodebuild test -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryiOS
 The Xcode project is generated from `apple/project.yml` (`cd apple && xcodegen`).
 `PhoneMemoryiOSTests` runs in the app on a Simulator: it drives the production
 capture filer with test folders and a stand-in notification center, never the
-microphone. `PhoneMemoryiOSUITests` is a Simulator screenshot tour, not a device
+microphone. It also runs the widget/control and shortcut intents against a
+no-audio capture double, modeling an old Stop arriving after relaunch. These
+tests exercise dispatch, not the buttons iOS actually renders.
+`PhoneMemoryiOSUITests` is a Simulator screenshot tour, not a device
 test; the header of `ScreenshotTourTests.swift` lists its inputs.
 
 ## Try speak to organize (iPhone)
@@ -178,6 +181,10 @@ it plus `Offline`.
    The Action button, controls and Siri listen only while Phone Memory's Live
    Activity shows, so keep Live Activities on for it (Settings › Phone Memory).
    With them off, tap the microphone in the app instead.
+   A widget, control or Live Activity showing **Stop** can stop only the
+   capture it showed. If that capture ended or the app relaunched, pressing
+   the old Stop won't start listening or stop a newer thought. Running a
+   capture shortcut (including from the Action button) still toggles.
 5. **Locked iPhone.** A capture from the Action button or a Lock Screen control
    is organized at once, and its reminders are scheduled at once. The Live
    Activity shows what was heard and where it went. The items move into your

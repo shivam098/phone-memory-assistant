@@ -616,9 +616,17 @@ unlock or a notification.
   Activity starts before the microphone. If Live Activities are off for Phone
   Memory, these intents don't record; they say so and point to the microphone
   in the app, which still works.
-- One capture runs at a time. A press while the previous thought is still being
-  organized starts nothing and says "Still filing your last thought. Press
-  again in a moment."; the in-app button shows a spinner instead.
+- A Home Screen button or control binds its action when rendered: **Capture**
+  and **Add to Later** only start; **Stop** only stops the identified capture.
+  The Live Activity's Stop is bound to the same capture. A delayed or repeated
+  Stop, including after process death, never starts audio or stops a replacement.
+  The snapshot carries an opaque per-capture ID, not words. A Stop without an
+  ID does nothing. Explicit capture shortcuts (including via the Action
+  button) toggle the current capture; the Action button's Controls option
+  uses the control's bound action.
+- One capture runs at a time. A start request while the previous thought is
+  still being organized starts nothing and says "Still filing your last
+  thought. Press again in a moment."; the in-app button shows a spinner instead.
 - The widget extension reads only a content-free snapshot (counts and capture
   state) from the App Group `group.dev.phonememory.ios`.
 - **Signing.** The app needs a paid Apple Developer Program team, because a
@@ -717,7 +725,13 @@ scheduled then.
   meanwhile alerts at once, and one corrected without a lock is filed from the
   correction;
   and **Organize with rules** with the organizer's folder unwritable reports
-  the error and changes no card or reminder. A UI test tour drives
+  the error and changes no card or reminder. App-hosted intent tests use a
+  no-audio double: a Stop rendered from a 12-second-old snapshot calls neither
+  start nor stop on a fresh idle coordinator or a replacement capture. Matching
+  Stops, genuine Starts in both modes and capture shortcuts exercise the same
+  production intent dispatch. These tests do not exercise WidgetKit rendering,
+  OS delivery of a cached button or the physical Action button.
+  A UI test tour drives
   every screen, the widget and control galleries, Spotlight, a simulated locked
   capture and a kill before unlock. It also presses the **Capture thought**
   control in Control Center over the Lock Screen, with the lock simulated, and

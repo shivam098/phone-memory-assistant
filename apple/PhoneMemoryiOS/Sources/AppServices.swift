@@ -278,6 +278,7 @@ final class AppServices: ObservableObject {
         SharedCaptureState.update { snapshot in
             snapshot.isCapturing = capturing
             snapshot.captureStartedAt = capturing ? capture.startedAt ?? Date() : nil
+            snapshot.captureID = capture.activeCaptureID
             snapshot.captureIsLaterStack = capturing && capture.mode == .laterStack
             if let counts {
                 snapshot.countsAvailable = true
@@ -291,7 +292,7 @@ final class AppServices: ObservableObject {
             }
         }
         let current = SharedCaptureState.load()
-        if current.isCapturing != previous.isCapturing {
+        if current.isCapturing != previous.isCapturing || current.captureID != previous.captureID {
             ControlCenter.shared.reloadControls(ofKind: SharedCaptureState.controlKind)
             ControlCenter.shared.reloadControls(ofKind: SharedCaptureState.laterControlKind)
         }
@@ -301,7 +302,8 @@ final class AppServices: ObservableObject {
     }
 
     private static func sameWidgetContent(_ a: SharedCaptureSnapshot, _ b: SharedCaptureSnapshot) -> Bool {
-        a.isCapturing == b.isCapturing && a.countsAvailable == b.countsAvailable && a.laterOpen == b.laterOpen
+        a.isCapturing == b.isCapturing && a.captureID == b.captureID
+            && a.countsAvailable == b.countsAvailable && a.laterOpen == b.laterOpen
             && a.tasksOpen == b.tasksOpen && a.dueToday == b.dueToday && a.remindersUpcoming == b.remindersUpcoming
     }
 

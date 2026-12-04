@@ -40,7 +40,7 @@ struct CaptureBanner: Equatable, Identifiable {
 /// speaking so it survives the app being closed). Capture never starts by itself: every start comes
 /// from an explicit press in the app, a control, a widget, Siri/Shortcuts or the Action button.
 @MainActor
-final class QuickCaptureCoordinator: ObservableObject {
+final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
     enum Phase: Equatable {
         case idle
         case starting
@@ -60,6 +60,7 @@ final class QuickCaptureCoordinator: ObservableObject {
     @Published private(set) var lastCaptureId: UUID?
 
     var isRecording: Bool { phase == .starting || phase == .listening }
+    var activeCaptureID: UUID? { isRecording ? captureSourceId : nil }
     var isBusy: Bool { phase != .idle }
 
     /// Called whenever capture state changes (shared widget snapshot, control reload).
@@ -128,6 +129,7 @@ final class QuickCaptureCoordinator: ObservableObject {
         if isRecorderBusy() {
             return fail("The recorder is running. Stop it in More › Recorder first.")
         }
+        captureSourceId = UUID()
         phase = .starting
         stopRequestedWhileStarting = false
         self.mode = mode
@@ -184,7 +186,7 @@ final class QuickCaptureCoordinator: ObservableObject {
         // The Live Activity comes before any audio: iOS stops an audio-recording intent that records
         // without one (the iOS 26.5 Simulator terminates the app), so an intent records only with it.
         let now = Date()
-        liveActivity.start(mode: mode == .laterStack ? mode.label : "Phone Memory", startedAt: now)
+        liveActivity.start(mode: mode == .laterStack ? mode.label : "Phone Memory", startedAt: now, captureID: captureSourceId)
         if requiresLiveActivity, !liveActivity.isRunning {
             let why = liveActivity.lastError ?? "Phone Memory couldn't show its Live Activity."
             return fail("\(why) iOS needs the Live Activity to listen from the Action button, a control or Siri. Open Phone Memory and tap the microphone instead.")
@@ -226,7 +228,6 @@ final class QuickCaptureCoordinator: ObservableObject {
         heardSpeech = false
         lastActivityAt = now
         noiseFloor = 0.002
-        captureSourceId = UUID()
         lastCheckpointAt = now
         lastCheckpointText = ""
         filer.beginCapture(sourceId: captureSourceId)
@@ -327,7 +328,9 @@ final class QuickCaptureCoordinator: ObservableObject {
     }
 
     /// Stops listening, transcribes, saves and organizes. Safe to call more than once.
-    func stop() async {
+    func stop(ifCurrent expectedID: UUID? = nil) async {
+        // Check at the state transition too: an asynchronous Stop must not cross capture boundaries.
+        if let expectedID, activeCaptureID != expectedID { return }
         switch phase {
         case .starting:
             stopRequestedWhileStarting = true

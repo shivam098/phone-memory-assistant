@@ -3,6 +3,14 @@ import Foundation
 import MemoryCore
 import UIKit
 
+@MainActor
+protocol IntentCapture: Sendable {
+    var phase: QuickCaptureCoordinator.Phase { get }
+    var activeCaptureID: UUID? { get }
+    func start(mode: QuickCaptureMode, trigger: String, canPrompt: Bool, requiresLiveActivity: Bool) async -> CaptureStartResult
+    func stop(ifCurrent expectedID: UUID?) async
+}
+
 /// A message Siri, Shortcuts or the control shows when a capture can't start.
 struct CaptureIntentError: Error, CustomLocalizedStringResourceConvertible {
     let message: String
@@ -15,14 +23,25 @@ struct CaptureIntentError: Error, CustomLocalizedStringResourceConvertible {
 /// the Action button, never from launch or unlock.
 @MainActor
 enum CaptureIntentRunner {
+    @TaskLocal static var captureOverride: (any IntentCapture)?
+    private static var capture: any IntentCapture { captureOverride ?? AppServices.shared.capture }
+
     /// Said when a press arrives while the previous thought is still being organized.
     static let stillFiling = "Still filing your last thought. Press again in a moment."
 
     static func toggle(laterStack: Bool, trigger: String, intent: any AppIntent) async throws {
-        let capture = AppServices.shared.capture
+        let capture = Self.capture
+        if capture.phase == .starting || capture.phase == .listening {
+            await capture.stop(ifCurrent: nil)
+        } else {
+            try await start(laterStack: laterStack, trigger: trigger, intent: intent)
+        }
+    }
+
+    static func start(laterStack: Bool, trigger: String, intent: any AppIntent) async throws {
+        let capture = Self.capture
         switch capture.phase {
         case .starting, .listening:
-            await capture.stop()
             return
         case .finishing, .organizing:
             // Only one capture runs at a time; say so rather than letting the user speak to nothing.
@@ -54,8 +73,11 @@ enum CaptureIntentRunner {
         }
     }
 
-    static func stop(trigger: String) async {
-        await AppServices.shared.capture.stop()
+    static func stop(captureID: String?) async {
+        guard let captureID, let id = UUID(uuidString: captureID) else { return }
+        let capture = Self.capture
+        guard capture.activeCaptureID == id else { return }
+        await capture.stop(ifCurrent: id)
     }
 }
 
