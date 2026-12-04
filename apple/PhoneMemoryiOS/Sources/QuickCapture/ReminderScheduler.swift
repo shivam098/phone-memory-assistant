@@ -105,8 +105,9 @@ final class ReminderScheduler: ObservableObject {
     /// Schedules the reminders of a capture that was just filed, right away (also while the iPhone is
     /// locked), rather than waiting for the debounced reconcile, which may not run before iOS suspends
     /// the app. Uses the same identifiers and signatures as the reconcile, so nothing is scheduled twice.
-    /// `stillWanted` is asked just before each notification is added and again once iOS has it, so one
-    /// whose item was deleted or forgotten while this waited for iOS isn't left scheduled.
+    /// `stillWanted` and the latest organized list are checked just before each notification is added
+    /// and again once iOS has it, so one whose item was deleted, forgotten or had its time cleared while
+    /// this waited for iOS isn't left scheduled. Only `protectedItemIds` may be scheduled unlisted.
     func scheduleNow(
         _ items: [OrganizedItem],
         canAskPermission: Bool,
