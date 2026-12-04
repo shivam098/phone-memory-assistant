@@ -424,7 +424,8 @@ and control, and `phonememory://capture?mode=later`.
   counts from the moment it is saved, even if protected data goes away before
   Notebook reads it back: nothing is filed or scheduled from the older words.
   One that couldn't be saved changes nothing, and nothing saved later carries
-  it. One that only locks while it is organized, unchanged, is filed and
+  it. Notebook shows the save error and keeps the edit open for an explicit
+  retry or Cancel. One that only locks while it is organized, unchanged, is filed and
   alerted at once as a locked capture. Only a new revision with the same words
   is filed, with its citations moved to it. "Organize with rules" on a card
   whose words keep changing leaves its items as they were and asks to try

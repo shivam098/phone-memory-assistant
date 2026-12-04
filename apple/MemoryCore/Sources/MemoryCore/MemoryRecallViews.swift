@@ -5,9 +5,7 @@ public struct NotebookRecallView: View {
     @ObservedObject var workspace: MemoryWorkspaceModel
     @State private var noteDraft: String = ""
     @State private var searchQuery: String = ""
-    @State private var editingSegment: Segment?
-    @State private var editingSourceId: UUID?
-    @State private var editedSegmentText: String = ""
+    @State private var editing: NotebookCorrectionDraft?
 
     public init(workspace: MemoryWorkspaceModel) {
         self.workspace = workspace
@@ -31,32 +29,8 @@ public struct NotebookRecallView: View {
             }
             .padding()
         }
-        .sheet(item: $editingSegment) { seg in
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Correct Transcript Segment")
-                    .font(.headline)
-                Text("Saving increments Source revision, marks provenance USER_CORRECTED, and invalidates stale cards/answers.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextEditor(text: $editedSegmentText)
-                    .frame(minHeight: 120)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
-                HStack {
-                    Button("Cancel") {
-                        editingSegment = nil
-                    }
-                    Spacer()
-                    Button("Save Correction") {
-                        if let srcId = editingSourceId {
-                            try? workspace.correctSegment(sourceId: srcId, segmentId: seg.id, newText: editedSegmentText)
-                        }
-                        editingSegment = nil
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            }
-            .padding()
-            .frame(minWidth: 340, minHeight: 240)
+        .sheet(item: $editing) { draft in
+            NotebookCorrectionSheet(draft: draft, workspace: workspace)
         }
     }
 
@@ -251,9 +225,7 @@ public struct NotebookRecallView: View {
                         }
                         Spacer()
                         Button("Correct") {
-                            editingSourceId = src.id
-                            editedSegmentText = seg.text
-                            editingSegment = seg
+                            editing = NotebookCorrectionDraft(sourceId: src.id, id: seg.id, text: seg.text)
                         }
                         .controlSize(.mini)
                     }
@@ -261,6 +233,58 @@ public struct NotebookRecallView: View {
                 .padding(.vertical, 2)
             }
         }
+    }
+}
+
+struct NotebookCorrectionDraft: Identifiable {
+    let sourceId: UUID
+    let id: UUID
+    var text: String
+    private(set) var saveError: String?
+
+    @MainActor
+    mutating func save(in workspace: MemoryWorkspaceModel) -> Bool {
+        do {
+            try workspace.correctSegment(sourceId: sourceId, segmentId: id, newText: text)
+            saveError = nil
+            return true
+        } catch {
+            saveError = "Correction not saved: \(error.localizedDescription)"
+            return false
+        }
+    }
+}
+
+private struct NotebookCorrectionSheet: View {
+    @State var draft: NotebookCorrectionDraft
+    let workspace: MemoryWorkspaceModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Correct Transcript Segment")
+                .font(.headline)
+            Text("Saving increments Source revision, marks provenance USER_CORRECTED, and invalidates stale cards/answers.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextEditor(text: $draft.text)
+                .frame(minHeight: 120)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+            if let error = draft.saveError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+            }
+            HStack {
+                Button("Cancel") { dismiss() }
+                Spacer()
+                Button("Save Correction") {
+                    if draft.save(in: workspace) { dismiss() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding()
+        .frame(minWidth: 340, minHeight: 240)
     }
 }
 

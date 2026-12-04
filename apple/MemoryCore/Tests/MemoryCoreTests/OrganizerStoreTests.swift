@@ -610,6 +610,28 @@ final class QuickCaptureWorkspaceTests: XCTestCase {
         XCTAssertEqual(relaunched.sources.filter { $0.id == id }.count, 1)
     }
 
+    func testNotebookCorrectionDraftSurvivesFailedSaveForExplicitRetry() throws {
+        let dir = OrganizerFixture.scratchDirectory("workspace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = InMemoryKeyMaterialStore()
+        let ws = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        try ws.saveTypedNote("Call Dan")
+        let source = try XCTUnwrap(ws.sources.first { $0.segments.first?.text == "Call Dan" })
+        var draft = NotebookCorrectionDraft(sourceId: source.id, id: try XCTUnwrap(source.segments.first).id, text: "Call Jan")
+        keys.setDeviceLocked(true)
+        ws.handleVaultLockTransition(locked: true)
+        XCTAssertFalse(draft.save(in: ws))
+        XCTAssertTrue(try XCTUnwrap(draft.saveError).contains("locked"))
+        XCTAssertEqual(draft.text, "Call Jan")
+        keys.setDeviceLocked(false)
+        ws.handleVaultLockTransition(locked: false)
+        XCTAssertEqual(ws.sources.first { $0.id == source.id }?.segments.first?.text, "Call Dan")
+        XCTAssertTrue(draft.save(in: ws))
+        XCTAssertNil(draft.saveError)
+        let reopened = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: InMemoryCredentialStore())
+        XCTAssertEqual(reopened.sources.first { $0.id == source.id }?.segments.first?.text, "Call Jan")
+    }
+
     func testOnlyANewerStagedCopyReplacesTheVaultCopy() throws {
         let dir = OrganizerFixture.scratchDirectory("workspace")
         defer { try? FileManager.default.removeItem(at: dir) }

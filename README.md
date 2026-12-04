@@ -194,7 +194,8 @@ it plus `Offline`.
    being organized, they can't be read while locked, so that capture is
    organized, and alerts, after you unlock. A saved correction counts even if
    the iPhone locks a moment later: nothing is filed or alerted from the older
-   words.
+   words. If Save Correction fails, Notebook shows the error and keeps your
+   edit open so you can retry or cancel.
 
 Settings (the sliders button on Speak, or More › Capture settings):
 
