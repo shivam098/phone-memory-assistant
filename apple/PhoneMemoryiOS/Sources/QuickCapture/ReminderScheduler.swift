@@ -11,6 +11,8 @@ enum ReminderScheduleOutcome: Equatable {
     case notAllowed
     /// iOS hasn't asked yet, and it can only ask while the app is on screen.
     case needsPermission
+    /// The capture is sealed but iOS hasn't answered the notification request yet.
+    case unconfirmed
 
     /// For the Live Activity and the banner; nil when there is nothing to say.
     var note: String? {
@@ -18,6 +20,7 @@ enum ReminderScheduleOutcome: Equatable {
         case .none, .scheduled: return nil
         case .notAllowed: return "Notifications are off for Phone Memory, so the reminder won't alert you."
         case .needsPermission: return "Open Phone Memory once to allow reminder alerts."
+        case .unconfirmed: return "Reminder alerts aren't confirmed yet."
         }
     }
 }
@@ -92,9 +95,11 @@ final class ReminderScheduler: ObservableObject {
     }
     private let center: any ReminderRequestCenter
     private let sync: ReminderSync
+    private let lockedConfirmationWait: Duration
 
-    init(center: any ReminderRequestCenter = SystemReminderNotificationCenter()) {
+    init(center: any ReminderRequestCenter = SystemReminderNotificationCenter(), lockedConfirmationWait: Duration = .seconds(3)) {
         self.center = center
+        self.lockedConfirmationWait = lockedConfirmationWait
         let adapter = ReminderCenterAdapter(center: center)
         sync = ReminderSync(center: adapter, contentVersion: Self.contentVersion)
         adapter.onStatus = { [weak self] status in
@@ -119,6 +124,24 @@ final class ReminderScheduler: ObservableObject {
         case .notAllowed: return .notAllowed
         case .needsPermission: return .needsPermission
         }
+    }
+
+    /// The locked result is already durable. Start scheduling immediately, but a slow notification
+    /// service must not hold its Live Activity in Organizing or block the next capture. A late reply
+    /// still runs through the normal pending-owner and current-plan checks.
+    func scheduleForSealedCapture(_ items: [OrganizedItem]) async -> ReminderScheduleOutcome {
+        let (replies, reply) = AsyncStream<ReminderScheduleOutcome>.makeStream()
+        let timeout = Task {
+            try await Task.sleep(for: lockedConfirmationWait)
+            reply.finish()
+        }
+        defer { timeout.cancel() }
+        Task {
+            reply.yield(await scheduleNow(items, canAskPermission: false))
+            reply.finish()
+        }
+        for await outcome in replies { return outcome }
+        return .unconfirmed
     }
 
     func refreshAuthorization() async {

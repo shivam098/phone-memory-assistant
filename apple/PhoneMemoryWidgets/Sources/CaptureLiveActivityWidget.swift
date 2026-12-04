@@ -170,7 +170,7 @@ struct CaptureOutcomeBody: View {
                     Text(note)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(state.phase == .filedWhileLocked ? 3 : 1)
                 }
             }
         }

@@ -347,6 +347,38 @@ final class CaptureFilerTests: XCTestCase {
         XCTAssertEqual(app.filer.pendingCount, 0)
     }
 
+    func testSealedCaptureShowsUnlockConfirmationAlongsideReminderPermissionWarning() async throws {
+        let h = harness!
+        let app = try h.launch()
+        let (source, record) = h.capture("Remind me to stretch tomorrow at 6 pm")
+        h.lock(app)
+        h.center.authorization = .notDetermined
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        guard case .filedWhileLocked(_, .needsPermission) = result else { return XCTFail("expected sealed, without alerts") }
+        let shown = QuickCaptureCoordinator.presentation(of: result, heard: source.segments[0].text, store: app.store)
+        XCTAssertEqual(shown.outcome.note, "Moves into your lists when you unlock. Open Phone Memory once to allow reminder alerts.")
+        XCTAssertTrue(h.center.added.isEmpty)
+        XCTAssertEqual(h.center.authorizationRequests, 0)
+    }
+
+    func testSealedCaptureConfirmsUnlockEvenWhileReminderSettingsArePending() async throws {
+        let h = harness!
+        let app = try h.launch(lockedConfirmationWait: .milliseconds(10))
+        let (source, record) = h.capture("Remind me to stretch tomorrow at 6 pm")
+        h.lock(app)
+        h.center.settingsDelay = .milliseconds(200)
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        guard case .filedWhileLocked(let sealed, let reminders) = result else { return XCTFail("expected a sealed filing") }
+        XCTAssertEqual(reminders, .unconfirmed)
+        let shown = QuickCaptureCoordinator.presentation(of: result, heard: source.segments[0].text, store: app.store)
+        XCTAssertEqual(shown.outcome.phase, .filedWhileLocked)
+        XCTAssertEqual(shown.outcome.note, "Moves into your lists when you unlock. Reminder alerts aren't confirmed yet.")
+        XCTAssertTrue(h.center.added.isEmpty)
+        try await h.waitPastReconcile()
+        XCTAssertEqual(h.center.added, [ReminderSync.identifierPrefix + (try XCTUnwrap(sealed.items.first)).id.uuidString])
+        XCTAssertEqual(h.center.authorizationRequests, 0)
+    }
+
     func testUncorrectedLockedCaptureIsStillAlertedAtOnce() async throws {
         let h = harness!
         let app = try h.launch()
@@ -578,9 +610,12 @@ private final class FakeNotificationCenter: ReminderRequestCenter {
     private(set) var authorizationRequests = 0
     private var pending: [String: UNNotificationRequest] = [:]
     var pendingIds: Set<String> { Set(pending.keys) }
+    var settingsDelay: Duration?
+    var authorization: UNAuthorizationStatus = .authorized
 
     func settings() async -> (authorization: UNAuthorizationStatus, timeSensitive: UNNotificationSetting) {
-        (.authorized, .enabled)
+        if let settingsDelay { try? await Task.sleep(for: settingsDelay) }
+        return (authorization, .enabled)
     }
 
     func requestAuthorization() async -> Bool {
@@ -734,6 +769,7 @@ private final class Harness {
     /// unless another is given.
     func launch(
         noteFallback: URL? = nil,
+        lockedConfirmationWait: Duration = .seconds(3),
         organize: ((MemoryWorkspaceModel) -> CaptureFiler.Organize)? = nil
     ) throws -> LaunchedApp {
         let workspace = try MemoryWorkspaceModel(
@@ -745,7 +781,7 @@ private final class Harness {
         let queue = PendingQuickCaptureQueue(directory: organizerDir, fallbackDirectory: noteFallback ?? workspace.vault.directory)
         let settings = CaptureSettings(defaults: UserDefaults(suiteName: defaultsSuite)!)
         settings.organizer = .rulesOnly
-        let reminders = ReminderScheduler(center: center)
+        let reminders = ReminderScheduler(center: center, lockedConfirmationWait: lockedConfirmationWait)
         let filer = CaptureFiler(
             workspace: workspace,
             store: store,

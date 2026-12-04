@@ -675,7 +675,12 @@ is closed before unlock:
 6. **Confirmation.** The Live Activity shows what was heard (up to 160
    characters) and each item with where it will go, for example "Call mom ·
    Reminder · tomorrow 6:00 PM". It reads "Filed. Moves into your lists when you
-   unlock." This content on the Lock Screen is at the owner's request; turning
+   unlock." An alert-permission warning supplements, never replaces, that
+   confirmation. If the notification service takes more than three seconds
+   after sealing, the app reports that reminder alerts aren't confirmed yet.
+   The request continues with the usual reminder ownership checks; neither
+   the filed result nor the next capture waits for its reply.
+   This content on the Lock Screen is at the owner's request; turning
    off Live Activities for Phone Memory hides it.
 7. **Filing at unlock.** At the next unlocked launch or foregrounding, the
    staged result is filed with the same item ids, so its reminders aren't
@@ -750,6 +755,14 @@ scheduled then.
   macOS 27 host. In the iOS 26.5 Simulator the model reports available, but
   every generation fails (`GenerationError` -1) because its guardrail assets
   are missing; Automatic then files with the rules and says so.
+
+**Rendered control regression (iPhone 17 Pro Simulator, iOS 27.2).** With
+synthetic WAV input, transcript replay and simulated protection, the installed
+Control Center control started a capture and its rendered Stop ended it.
+SpringBoard showed the filed items and unlock confirmation on the Lock Screen;
+the next capture stopped from its Live Activity and the app showed the filing
+after unlock. Delayed notification replies and undecided permission are tested
+separately in the app-hosted filer tests. This is not a hardware lock test.
 
 **Physical iPhone only:**
 

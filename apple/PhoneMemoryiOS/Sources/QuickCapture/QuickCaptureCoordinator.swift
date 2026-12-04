@@ -443,7 +443,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         }
         DebugHooks.captureFinished(transcript: transcript, record: stored, locked: locked, store: filer.store, note: failure)
         #if DEBUG
-        await DebugHooks.dumpCaptureState(filer: filer, liveActivity: liveActivity)
+        DebugHooks.dumpCaptureState(filer: filer, liveActivity: liveActivity)
         #endif
         finishIdle()
     }
@@ -489,7 +489,8 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
                 lines: shown.lines,
                 moreCount: shown.more,
                 organizer: result.record.organizer?.shortLabel,
-                note: reminders.note ?? (result.items.isEmpty ? result.record.problem : "Moves into your lists when you unlock.")
+                note: result.items.isEmpty ? (reminders.note ?? result.record.problem)
+                    : "Moves into your lists when you unlock." + (reminders.note.map { " \($0)" } ?? "")
             )
             let banner = CaptureBanner(
                 tone: reminders.note == nil ? .info : .warning,

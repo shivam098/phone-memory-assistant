@@ -186,9 +186,10 @@ it plus `Offline`.
    the old Stop won't start listening or stop a newer thought. Running a
    capture shortcut (including from the Action button) still toggles.
 5. **Locked iPhone.** A capture from the Action button or a Lock Screen control
-   is organized at once, and its reminders are scheduled at once. The Live
-   Activity shows what was heard and where it went. The items move into your
-   lists when you unlock, and closing the app before then doesn't lose them.
+   is organized at once, and the app requests its reminder alerts immediately.
+   The Live Activity confirms where the items will go when you unlock, even
+   if alerts need permission or iOS hasn't confirmed them yet. Closing the
+   app before unlock doesn't lose the items.
    If you corrected the words in Notebook while speaking or while they were
    being organized, they can't be read while locked, so that capture is
    organized, and alerts, after you unlock.

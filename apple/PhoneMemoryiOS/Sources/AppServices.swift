@@ -353,7 +353,7 @@ final class AppServices: ObservableObject {
             #endif
             DebugHooks.dumpStore(organizer, workspace: workspace)
             #if DEBUG
-            Task { await DebugHooks.dumpCaptureState(filer: filer, liveActivity: liveActivity) }
+            DebugHooks.dumpCaptureState(filer: filer, liveActivity: liveActivity)
             #endif
         default:
             break

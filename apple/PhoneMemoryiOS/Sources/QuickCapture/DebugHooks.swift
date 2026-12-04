@@ -165,8 +165,44 @@ enum DebugHooks {
     /// Pending captures, sealed results, scheduled and delivered reminder notifications (with their
     /// interruption level and the app's Time Sensitive setting) and the Live Activity's last state, so a
     /// test can check that nothing waits for unlock that shouldn't.
-    static func dumpCaptureState(filer: CaptureFiler, liveActivity: CaptureLiveActivityController) async {
+    static func dumpCaptureState(filer: CaptureFiler, liveActivity: CaptureLiveActivityController) {
         guard dumpEnabled else { return }
+        let pending: [[String: Any]] = filer.pending.all().map { entry in
+            [
+                "sourceId": entry.sourceId.uuidString,
+                "hasSealedResult": entry.hasSealedResult,
+                "reminderItemIds": entry.reminderItemIds.map(\.uuidString),
+                "interrupted": entry.interrupted,
+                "savedWhileLocked": entry.savedWhileLocked
+            ]
+        }
+        var activity: [String: Any] = [:]
+        if let state = liveActivity.lastState {
+            activity = [
+                "phase": state.phase.rawValue,
+                "headline": state.headline,
+                "summary": state.summary ?? "",
+                "heard": state.heard ?? "",
+                "lines": state.lines.map { "\($0.kind)|\($0.title)|\($0.detail)" },
+                "more": state.moreCount,
+                "organizer": state.organizer ?? "",
+                "note": state.note ?? ""
+            ]
+        }
+        let snapshot: [String: Any] = [
+            "event": "captureState",
+            "simulatedLock": simulatedLock,
+            "storeState": "\(filer.store.state)",
+            "pending": pending,
+            "sealedResults": filer.lockedStage.sourceIds().map(\.uuidString),
+            "liveActivity": activity,
+            "liveActivityError": liveActivity.lastError ?? ""
+        ]
+        // Snapshot this capture now; neither Stop nor the next capture waits for diagnostic IPC.
+        Task { await emitWithNotifications(snapshot) }
+    }
+
+    private static func emitWithNotifications(_ snapshot: [String: Any]) async {
         let center = UNUserNotificationCenter.current()
         let requests = await center.pendingNotificationRequests()
         let delivered = await center.deliveredNotifications()
@@ -190,40 +226,11 @@ enum DebugHooks {
                 "level": name(of: notification.request.content.interruptionLevel)
             ]
         }
-        let pending: [[String: Any]] = filer.pending.all().map { entry in
-            [
-                "sourceId": entry.sourceId.uuidString,
-                "hasSealedResult": entry.hasSealedResult,
-                "reminderItemIds": entry.reminderItemIds.map(\.uuidString),
-                "interrupted": entry.interrupted,
-                "savedWhileLocked": entry.savedWhileLocked
-            ]
-        }
-        var activity: [String: Any] = [:]
-        if let state = liveActivity.lastState {
-            activity = [
-                "phase": state.phase.rawValue,
-                "headline": state.headline,
-                "summary": state.summary ?? "",
-                "heard": state.heard ?? "",
-                "lines": state.lines.map { "\($0.kind)|\($0.title)|\($0.detail)" },
-                "more": state.moreCount,
-                "organizer": state.organizer ?? "",
-                "note": state.note ?? ""
-            ]
-        }
-        emit([
-            "event": "captureState",
-            "simulatedLock": simulatedLock,
-            "storeState": "\(filer.store.state)",
-            "pending": pending,
-            "sealedResults": filer.lockedStage.sourceIds().map(\.uuidString),
-            "notifications": notifications,
-            "deliveredNotifications": deliveredNotifications,
-            "timeSensitiveSetting": name(of: settings.timeSensitiveSetting),
-            "liveActivity": activity,
-            "liveActivityError": liveActivity.lastError ?? ""
-        ])
+        var payload = snapshot
+        payload["notifications"] = notifications
+        payload["deliveredNotifications"] = deliveredNotifications
+        payload["timeSensitiveSetting"] = name(of: settings.timeSensitiveSetting)
+        emit(payload)
     }
 
     private static func name(of level: UNNotificationInterruptionLevel) -> String {

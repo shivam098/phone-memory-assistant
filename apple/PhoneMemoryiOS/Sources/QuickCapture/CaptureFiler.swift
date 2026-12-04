@@ -352,7 +352,7 @@ final class CaptureFiler {
         updated.reminderItemIds = result.items.filter { $0.kind == .reminder && $0.remindAt != nil }.map(\.id)
         // Recorded before scheduling, so reconciling at unlock never removes these notifications.
         try? pending.append(updated)
-        let reminderOutcome = await reminders.scheduleNow(result.items, canAskPermission: false)
+        let reminderOutcome = await reminders.scheduleForSealedCapture(result.items)
         return .filedWhileLocked(result, reminders: reminderOutcome)
     }
 
