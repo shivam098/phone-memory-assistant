@@ -152,23 +152,94 @@ final class ReminderSyncTests: XCTestCase {
         XCTAssertEqual(center.pending.values.map(\.fireDate), [latest])
     }
 
-    func testAFiledReminderEditedMeanwhileKeepsItsNewTimeAndOneSavedForUnlockKeepsItsAlert() async throws {
+    func testClearingTheTimeWhileAFiledCaptureWaitsForSettingsLeavesNoAlert() async throws {
         let center = SuspendedNotificationCenter()
         let sync = makeSync(center)
-        let locked = reminder("Call mom", at: 18)
+        let stretch = reminder("Stretch", at: 18)
+        var cleared = stretch
+        cleared.remindAt = nil
+        await sync.drain(items: [])
+        sync.update(items: [stretch], canAskPermission: false)
+
+        center.holdNextPermission = true
+        let filing = Task { await sync.scheduleNow([stretch], canAskPermission: false) }
+        try await waitUntil { center.heldPermissions.count == 1 }
+        sync.update(items: [cleared], canAskPermission: false)
+        await sync.drain(items: [cleared])
+        XCTAssertTrue(center.pending.isEmpty)
+
+        center.finishPermission()
+        let outcome = await filing.value
+        XCTAssertEqual(outcome, .scheduled(0), "the item is still a reminder, but it has no time")
+        try await letStaleWorkRun()
+        XCTAssertTrue(center.pending.isEmpty)
+    }
+
+    func testClearingTheTimeWhileAFiledCaptureAddIsOnItsWayRemovesIt() async throws {
+        let center = SuspendedNotificationCenter()
+        let sync = makeSync(center)
+        let stretch = reminder("Stretch", at: 18)
+        var cleared = stretch
+        cleared.remindAt = nil
+        await sync.drain(items: [])
+        sync.update(items: [stretch], canAskPermission: false)
+        try await waitUntil { center.pending[key(stretch)] != nil }
+
+        center.holdAdds = true
+        let filing = Task { await sync.scheduleNow([stretch], canAskPermission: false) }
+        try await waitUntil { center.heldAdds.count == 1 }
+        sync.update(items: [cleared], canAskPermission: false)
+        center.holdAdds = false
+        let drain = Task { await sync.drain(items: [cleared]) }
+        try await letStaleWorkRun()
+        XCTAssertTrue(center.pending.isEmpty)
+
+        center.finishAdd()
+        await drain.value
+        let outcome = await filing.value
+        XCTAssertEqual(outcome, .scheduled(0))
+        try await letStaleWorkRun()
+        XCTAssertTrue(center.pending.isEmpty)
+    }
+
+    func testOnlyAReminderOwnedByACaptureWaitingForUnlockIsScheduledWithoutBeingListed() async throws {
+        let center = SuspendedNotificationCenter()
+        let sync = makeSync(center)
+        let owned = reminder("Call mom", at: 18)
+        let unowned = reminder("Stretch", at: 19)
+        sync.protectedItemIds = { [owned.id] }
+        await sync.drain(items: [])
+
+        center.holdNextPermission = true
+        let filing = Task { await sync.scheduleNow([owned, unowned], canAskPermission: false) }
+        try await waitUntil { center.heldPermissions.count == 1 }
+        await sync.drain(items: [])
+        center.finishPermission()
+        let outcome = await filing.value
+        XCTAssertEqual(outcome, .scheduled(1))
+        await sync.drain(items: [])
+        XCTAssertEqual(Set(center.pending.keys), [key(owned)], "the locked capture's reminder keeps its alert")
+    }
+
+    func testRescheduledWhileAFiledCaptureWaitsForSettingsKeepsTheNewTime() async throws {
+        let center = SuspendedNotificationCenter()
+        let sync = makeSync(center)
         let filed = reminder("Stretch", at: 19)
         var edited = filed
         edited.remindAt = OrganizerFixture.date(2025, 3, 12, 19, 30)
-        sync.protectedItemIds = { [locked.id] }
         await sync.drain(items: [])
+        sync.update(items: [filed], canAskPermission: false)
 
+        center.holdNextPermission = true
+        let filing = Task { await sync.scheduleNow([filed], canAskPermission: false) }
+        try await waitUntil { center.heldPermissions.count == 1 }
         sync.update(items: [edited], canAskPermission: false)
-        let outcome = await sync.scheduleNow([locked, filed], canAskPermission: false)
-        XCTAssertEqual(outcome, .scheduled(1), "the capture's older time isn't sent")
-        XCTAssertNotEqual(center.pending[key(filed)]?.fireDate, filed.remindAt)
         await sync.drain(items: [edited])
-        XCTAssertEqual(center.pending[key(filed)]?.fireDate, edited.remindAt)
-        XCTAssertNotNil(center.pending[key(locked)], "a reminder waiting for unlock keeps its alert")
+        center.finishPermission()
+        let outcome = await filing.value
+        XCTAssertEqual(outcome, .scheduled(0), "the capture's older time isn't sent")
+        try await letStaleWorkRun()
+        XCTAssertEqual(center.pending.values.map(\.fireDate), [edited.remindAt])
     }
 
     func testRemindersFromAnEarlierBuildAreReplacedOnceSoTheyBecomeTimeSensitive() async throws {

@@ -42,7 +42,8 @@ public final class ReminderSync {
     public static let identifierPrefix = "pm.reminder."
 
     /// Items whose notification must stay although the organizer doesn't list them yet: reminders
-    /// scheduled while the iPhone was locked, before their capture is filed at unlock (spec: Locked capture).
+    /// scheduled while the iPhone was locked and still owned by their pending capture, until it is filed at
+    /// unlock (spec: Locked capture). The only reminders added without the latest plan listing them.
     public var protectedItemIds: @MainActor () -> Set<UUID> = { [] }
     /// Whether iOS allowed alerts the last time it was asked; the app also sets it when it refreshes the permission.
     public var alertsAllowed = false
@@ -109,8 +110,9 @@ public final class ReminderSync {
     /// Schedules the reminders of a capture that was just filed, right away (also while the iPhone is
     /// locked), rather than waiting for the debounced reconcile, which may not run before iOS suspends
     /// the app. Uses the same identifiers and signatures as the reconcile, so nothing is scheduled twice.
-    /// A reminder is only added while `stillWanted` says so and, when the latest plan lists it, at the
-    /// plan's time and title (an edit made meanwhile wins).
+    /// A reminder is only added while `stillWanted` says so and the latest plan lists it at the same time
+    /// and title (an edit made meanwhile wins; one whose time was cleared or that was deleted gets none),
+    /// or while a capture still waiting for unlock owns it.
     public func scheduleNow(
         _ items: [OrganizedItem],
         canAskPermission: Bool,
@@ -133,7 +135,7 @@ public final class ReminderSync {
         var scheduled = 0
         for item in due {
             guard let reminder = notification(for: item) else { continue }
-            if await add(reminder, forCapture: true, stillWanted: stillWanted) { scheduled += 1 }
+            if await add(reminder, stillWanted: stillWanted) { scheduled += 1 }
         }
         return .scheduled(scheduled)
     }
@@ -160,7 +162,7 @@ public final class ReminderSync {
             guard let reminder = next[id] else { continue }
             addsInFlight += 1
             Task {
-                _ = await sendAdd(reminder, forCapture: false, stillWanted: { _ in true })
+                _ = await sendAdd(reminder, stillWanted: { _ in true })
                 addFinished()
             }
         }
@@ -198,45 +200,45 @@ public final class ReminderSync {
         let now = clock()
         for reminder in wanted.values.sorted(by: { $0.fireDate < $1.fireDate }) where reminder.fireDate > now {
             if existing[reminder.identifier] == reminder.signature { continue }
-            _ = await add(reminder, forCapture: false, stillWanted: { _ in true })
+            _ = await add(reminder, stillWanted: { _ in true })
             guard current() else { return false }
         }
         removeUnwanted(existing.keys)
         return true
     }
 
-    private func add(_ reminder: ReminderNotification, forCapture: Bool, stillWanted: (UUID) -> Bool) async -> Bool {
+    private func add(_ reminder: ReminderNotification, stillWanted: (UUID) -> Bool) async -> Bool {
         addsInFlight += 1
         defer { addFinished() }
-        return await sendAdd(reminder, forCapture: forCapture, stillWanted: stillWanted)
+        return await sendAdd(reminder, stillWanted: stillWanted)
     }
 
-    /// Sends one add if it is still wanted, then checks again once iOS has it: a reminder deleted
-    /// meanwhile is removed, and one changed meanwhile gets its latest notification back.
-    private func sendAdd(_ reminder: ReminderNotification, forCapture: Bool, stillWanted: (UUID) -> Bool) async -> Bool {
-        guard wants(reminder, forCapture: forCapture, stillWanted: stillWanted) else { return false }
+    /// Sends one add if it is still wanted, then checks again once iOS has it: a reminder deleted or
+    /// cleared meanwhile is removed, and one changed meanwhile gets its latest notification back.
+    private func sendAdd(_ reminder: ReminderNotification, stillWanted: (UUID) -> Bool) async -> Bool {
+        guard wants(reminder, stillWanted: stillWanted) else { return false }
         do {
             try await center.add(reminder)
         } catch {
             return false
         }
-        if wants(reminder, forCapture: forCapture, stillWanted: stillWanted) { return true }
+        if wants(reminder, stillWanted: stillWanted) { return true }
         if let latest = plan?[reminder.itemId], stillWanted(reminder.itemId) {
-            return await sendAdd(latest, forCapture: forCapture, stillWanted: stillWanted)
+            return await sendAdd(latest, stillWanted: stillWanted)
         }
         removeUnwanted([reminder.identifier])
         return false
     }
 
-    /// Whether `reminder` is what should be pending. The latest plan decides for a reminder it lists. One
-    /// it doesn't list was deleted, completed or refiled, unless it is a capture's (filed while locked,
-    /// so not in the organizer yet), which `stillWanted` decides.
-    private func wants(_ reminder: ReminderNotification, forCapture: Bool, stillWanted: (UUID) -> Bool) -> Bool {
-        guard stillWanted(reminder.itemId) else { return false }
-        guard let plan, let latest = plan[reminder.itemId] else {
-            return plan == nil || forCapture || protectedItemIds().contains(reminder.itemId)
+    /// Whether `reminder` should be pending now: its time is still ahead and the latest plan lists it
+    /// with the same time and title. One the plan doesn't list was deleted, completed, refiled or had its
+    /// time cleared, unless a capture waiting for unlock owns it (it isn't in the organizer yet).
+    private func wants(_ reminder: ReminderNotification, stillWanted: (UUID) -> Bool) -> Bool {
+        guard stillWanted(reminder.itemId), reminder.fireDate > clock() else { return false }
+        if let latest = plan?[reminder.itemId] {
+            return latest.signature == reminder.signature
         }
-        return latest.signature == reminder.signature
+        return protectedItemIds().contains(reminder.itemId)
     }
 
     /// Removes the given pending identifiers that neither the latest plan nor the unlock queue wants.

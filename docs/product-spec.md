@@ -536,7 +536,9 @@ and control, and `phonememory://capture?mode=later`.
     before and after iOS takes it, so it can't bring back a deleted reminder or
     an earlier time, and leaving the app waits for updates still on their way.
     A reminder deleted or forgotten while its capture was still being filed
-    isn't scheduled.
+    isn't scheduled, nor is one whose "At a time" was cleared meanwhile. Only
+    a reminder said while locked, whose capture is still waiting for unlock,
+    is scheduled before the organized list includes it.
   - **What shows:** the notification text is the reminder's title. iOS's Show
     Previews setting decides whether it appears on the Lock Screen.
   - **Permission:** iOS can ask only while the app is on screen. It asks right
