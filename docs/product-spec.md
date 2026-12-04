@@ -507,9 +507,11 @@ and control, and `phonememory://capture?mode=later`.
   - **Defaults:** a bare hour 1–7 means PM and 8–11 means AM. "Kal" means
     tomorrow. A time with no day that has already passed means tomorrow.
   - **Repeats:** a repeating phrase ("every Monday", "har roz", "रोज़") is not a
-    date. Whether the speaker says "every Monday at 9 am" or "at 9 am every
-    Monday", neither organizer sets a one-off date or alert. The item stays
-    undated; there are no repeating items yet.
+    date. It qualifies the action, even when it comes before the clock:
+    "remind me daily to stretch at 9 am", "roz paani peene ke liye subah 9
+    baje" and "at 9 am every Monday" all stay undated in both organizers. A
+    separate command in the same utterance keeps its own one-off time. There
+    are no repeating items yet.
 - **Reminders** are local notifications only.
   - **When:** they are scheduled as soon as the capture is organized, including
     on a locked iPhone. There is one per open reminder with a future time, up

@@ -152,6 +152,44 @@ final class OrganizerVerifierTests: XCTestCase {
         }
     }
 
+    func testFrequencyBeforeTheActionIsNotAOneOffInEitherOrganizer() {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let friday = utc.date(from: DateComponents(year: 2025, month: 3, day: 14, hour: 5))!
+        for (text, action, when) in [
+            ("Remind me daily to stretch at 9 am", "stretch", "at 9 am"),
+            ("Remind me roz paani peene ke liye subah 9 baje", "paani peene", "subah 9 baje"),
+            ("मुझे रोज़ पानी पीने के लिए सुबह ९ बजे याद दिलाना", "पानी पीने", "सुबह ९ बजे"),
+            ("Remind me daily, call Mom at 9 am", "call Mom", "at 9 am"),
+            ("Daily, remind me to call Mom at 9 am", "call Mom", "at 9 am")
+        ] {
+            let verified = OrganizerVerifier(now: friday, calendar: utc).verify([
+                ModelProposal(kind: .reminder, title: action, quote: action, when: when)
+            ], transcript: text)
+            for out in [RulesOrganizer(now: friday, calendar: utc).organize(text), verified] {
+                XCTAssertEqual(out.candidates.map(\.kind), [.reminder], text)
+                XCTAssertNil(out.candidates.first?.dueDate, text)
+                XCTAssertNil(out.candidates.first?.remindAt, text)
+                XCTAssertTrue(out.dropped.isEmpty, text)
+            }
+        }
+    }
+
+    func testFrequencyOnlyQualifiesItsOwnAction() {
+        let text = "Remind me to send the daily report at 2 pm and daily remind me to stretch at 9 am"
+        let verified = verifier.verify([
+            ModelProposal(kind: .reminder, title: "Send the daily report", quote: "send the daily report", when: "at 2 pm"),
+            ModelProposal(kind: .reminder, title: "Stretch", quote: "stretch", when: "at 9 am")
+        ], transcript: text)
+        for out in [RulesOrganizer(now: OrganizerFixture.now, calendar: OrganizerFixture.calendar).organize(text), verified] {
+            XCTAssertEqual(out.candidates.map(\.kind), [.reminder, .reminder])
+            let expected: [Date?] = [OrganizerFixture.date(2025, 3, 12, 14), nil]
+            XCTAssertEqual(out.candidates.map(\.dueDate), expected)
+            XCTAssertEqual(out.candidates.map(\.remindAt), expected)
+            XCTAssertTrue(out.dropped.isEmpty)
+        }
+    }
+
     func testTimeFromAnotherReminderInTheSentenceIsNotEvidence() {
         let text = "Remind me to water the plants and remind me to stretch at 9 pm"
         let verified = verifier.verify([

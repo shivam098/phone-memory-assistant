@@ -114,17 +114,19 @@ public struct RulesOrganizer: Sendable {
         return out
     }
 
-    /// "add this to my stack, read the paper": a lead-in that points at what comes next, not back at the
-    /// previous item ("buy milk, add it to my stack").
+    /// A lead-in ("remind me daily, call Mom") points at what comes next, not back at the previous item
+    /// ("buy milk, add it to my stack").
     private static func pointsForward(_ t: [SpokenToken], _ r: Range<Int>) -> Bool {
         var s = r.lowerBound
         while s < r.upperBound, let e = OV.fillers.longestMatch(in: t, at: s, limit: r.upperBound) {
             s = e
         }
         guard s < r.upperBound else { return false }
+        while s < r.upperBound, V.frequencies.contains(t[s].key) { s += 1 }
+        if s == r.upperBound { return true }
         let leadIn = OV.laterLeadIns.longestMatch(in: t, at: s, limit: r.upperBound)
             ?? OV.reminderLeadIns.longestMatch(in: t, at: s, limit: r.upperBound)
-        guard leadIn == r.upperBound else { return false }
+        guard let leadIn, (leadIn..<r.upperBound).allSatisfy({ V.frequencies.contains(t[$0].key) }) else { return false }
         return !(s..<r.upperBound).contains { OV.backReferences.contains(t[$0].key) }
     }
 
@@ -238,7 +240,7 @@ public struct RulesOrganizer: Sendable {
 
     static func isStarter(_ t: [SpokenToken], _ k: Int, _ limit: Int) -> Bool {
         var j = k
-        while j < limit, OV.softLeads.contains(t[j].key) { j += 1 }
+        while j < limit, OV.softLeads.contains(t[j].key) || V.frequencies.contains(t[j].key) { j += 1 }
         guard j < limit else { return false }
         let key = t[j].key
         if OV.starterWords.contains(key) { return true }
