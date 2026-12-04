@@ -182,8 +182,9 @@ it plus `Offline`.
    is organized at once, and its reminders are scheduled at once. The Live
    Activity shows what was heard and where it went. The items move into your
    lists when you unlock, and closing the app before then doesn't lose them.
-   If you corrected the words in Notebook while speaking, they can't be read
-   while locked, so that capture is organized, and alerts, after you unlock.
+   If you corrected the words in Notebook while speaking or while they were
+   being organized, they can't be read while locked, so that capture is
+   organized, and alerts, after you unlock.
 
 Settings (the sliders button on Speak, or More › Capture settings):
 

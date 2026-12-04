@@ -504,6 +504,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
             let loaded = try vault.sources()
             isVaultLocked = false
             sources = loaded
+            lastReadRevisions = Dictionary(loaded.map { ($0.id, $0.revision) }, uniquingKeysWith: { max($0, $1) })
             try index.open()
             try index.syncSources(loaded)
             rebuildDerivedLayers(nowMs: nowMs)
@@ -550,6 +551,9 @@ public final class MemoryWorkspaceModel: ObservableObject {
     /// Sources corrected in Notebook since launch: only their ids, kept while the vault is locked, so a
     /// capture finished on a locked iPhone knows its vault copy holds a correction it can't read yet.
     public private(set) var correctedSourceIds = Set<UUID>()
+    /// Each source's revision when the vault was last read, kept while it is locked, so work begun on a
+    /// transcript can tell whether it changed in Notebook before the iPhone locked.
+    public private(set) var lastReadRevisions: [UUID: Int64] = [:]
 
     public enum QuickCaptureSaveResult: Equatable, Sendable {
         case saved

@@ -414,6 +414,145 @@ final class CaptureFilerTests: XCTestCase {
         XCTAssertEqual(app.store.capture(card.id)?.status, .organized, "on disk")
     }
 
+    // MARK: - Changed while it was being organized
+
+    func testCorrectedThenLockedWhileOrganizingWaitsForUnlock() async throws {
+        let h = harness!
+        let paused = PausedOrganizer()
+        var app = try h.launch(organize: paused.organizer)
+        let dan = "Remind me to call Dan tomorrow at 5 pm"
+        let (source, record) = h.capture(dan)
+        // After the organizer has read "Dan", the user corrects it to Jan in Notebook, then the iPhone locks.
+        paused.whileOrganizing = { [app] in
+            try app.workspace.correctSegment(sourceId: source.id, segmentId: source.segments[0].id, newText: "Remind me to call Jan tomorrow at 5 pm")
+            h.lock(app)
+        }
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+
+        XCTAssertEqual(paused.transcripts, [dan])
+        guard case .savedForLater(let note) = result else { return XCTFail("expected it to wait for unlock, got \(result)") }
+        XCTAssertEqual(note, CaptureFiler.changedWhileLockedNote)
+        XCTAssertEqual(QuickCaptureCoordinator.presentation(of: result, heard: dan, store: app.store).outcome.phase, .savedWhileLocked)
+        XCTAssertEqual(h.center.added, [], "the words it read are never requested")
+        XCTAssertEqual(app.filer.lockedStage.sourceIds(), [], "nothing is sealed from them")
+        XCTAssertEqual(app.filer.pendingCount, 1)
+        try await h.waitPastReconcile()
+        XCTAssertEqual(h.center.added, [])
+
+        // Closed while locked; the next launch after unlock files it from the correction, once.
+        h.unlockDevice()
+        app = try h.launch()
+        await app.filer.processPending()
+        let corrected = try XCTUnwrap(app.workspace.sources.first { $0.id == source.id })
+        let card = try XCTUnwrap(app.store.captures.first { $0.sourceId == source.id })
+        XCTAssertEqual(card.status, .organized)
+        let items = app.store.items(forCapture: card.id)
+        XCTAssertEqual(items.count, 1)
+        try assertCites(try XCTUnwrap(items.first), "Jan", segment: source.segments[0].id, in: corrected)
+        XCTAssertEqual(app.filer.pendingCount, 0)
+        try await h.waitPastReconcile()
+        h.assertOnlyAlerts(items)
+
+        app = try h.launch()
+        await app.filer.processPending()
+        XCTAssertEqual(app.store.captures.map(\.id), [card.id])
+        try await h.waitPastReconcile()
+        h.assertOnlyAlerts(items)
+    }
+
+    func testCaptureWaitingForUnlockAfterAChangeCanStillBeForgotten() async throws {
+        let h = harness!
+        let paused = PausedOrganizer()
+        var app = try h.launch(organize: paused.organizer)
+        let (source, record) = h.capture("Remind me to call Dan tomorrow at 5 pm")
+        paused.whileOrganizing = { [app] in
+            try app.workspace.correctSegment(sourceId: source.id, segmentId: source.segments[0].id, newText: "Remind me to call Jan tomorrow at 5 pm")
+            h.lock(app)
+        }
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        guard case .savedForLater(CaptureFiler.changedWhileLockedNote) = result else { return XCTFail("expected it to wait for unlock, got \(result)") }
+
+        // Unlocked, the user forgets it in Notebook before it is organized.
+        h.unlock(app)
+        try app.workspace.forgetSource(id: source.id)
+        await app.filer.processPending()
+        XCTAssertTrue(app.store.captures.isEmpty)
+        XCTAssertTrue(app.queue.all().isEmpty)
+        app = try h.launch()
+        await app.filer.processPending()
+        XCTAssertTrue(app.store.captures.isEmpty)
+        XCTAssertNil(app.workspace.sources.first { $0.id == source.id })
+        try await h.waitPastReconcile()
+        XCTAssertEqual(h.center.added, [])
+    }
+
+    func testForgottenThenLockedWhileOrganizingIsDropped() async throws {
+        let h = harness!
+        let paused = PausedOrganizer()
+        var app = try h.launch(organize: paused.organizer)
+        let (source, record) = h.capture("Remind me to call Dan tomorrow at 5 pm")
+        paused.whileOrganizing = { [app] in
+            try app.workspace.forgetSource(id: source.id)
+            h.lock(app)
+        }
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        guard case .forgotten = result else { return XCTFail("expected it dropped, got \(result)") }
+        XCTAssertEqual(app.filer.lockedStage.sourceIds(), [])
+        XCTAssertEqual(app.filer.pendingCount, 0)
+
+        h.unlockDevice()
+        app = try h.launch()
+        await app.filer.processPending()
+        XCTAssertTrue(app.store.captures.isEmpty)
+        try await h.waitPastReconcile()
+        XCTAssertEqual(h.center.added, [])
+    }
+
+    func testLockedWhileOrganizingWithoutAChangeIsStillAlertedAtOnce() async throws {
+        let h = harness!
+        let paused = PausedOrganizer()
+        let app = try h.launch(organize: paused.organizer)
+        let (source, record) = h.capture("Remind me to call Dan tomorrow at 5 pm")
+        paused.whileOrganizing = { [app] in h.lock(app) }
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        guard case .filedWhileLocked(let sealed, let reminders) = result else {
+            return XCTFail("expected it filed while locked, got \(result)")
+        }
+        XCTAssertEqual(reminders, .scheduled(1))
+        let item = try XCTUnwrap(sealed.items.first)
+        try assertCites(item, "Dan", segment: source.segments[0].id, in: source)
+        let reminderId = ReminderSync.identifierPrefix + item.id.uuidString
+        XCTAssertEqual(h.center.added, [reminderId], "scheduled before unlock")
+
+        h.unlock(app)
+        await app.filer.processPending()
+        let card = try XCTUnwrap(app.store.captures.first { $0.sourceId == source.id })
+        XCTAssertEqual(card.itemIds, sealed.items.map(\.id), "filed with the same items")
+        try await h.waitPastReconcile()
+        XCTAssertEqual(h.center.pendingIds, [reminderId])
+    }
+
+    func testCorrectedWhileOrganizingUnlockedIsFiledFromTheCorrection() async throws {
+        let h = harness!
+        let paused = PausedOrganizer()
+        let app = try h.launch(organize: paused.organizer)
+        let dan = "Remind me to call Dan tomorrow at 5 pm"
+        let jan = "Remind me to call Jan tomorrow at 5 pm"
+        let (source, record) = h.capture(dan)
+        paused.whileOrganizing = { [app] in
+            try app.workspace.correctSegment(sourceId: source.id, segmentId: source.segments[0].id, newText: jan)
+        }
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia)
+        XCTAssertEqual(paused.transcripts, [dan, jan])
+        guard case .filed(_, let items, let reminders) = result else { return XCTFail("expected a filing, got \(result)") }
+        XCTAssertEqual(reminders, .scheduled(1))
+        XCTAssertEqual(items.count, 1)
+        let corrected = try XCTUnwrap(app.workspace.sources.first { $0.id == source.id })
+        try assertCites(try XCTUnwrap(items.first), "Jan", segment: source.segments[0].id, in: corrected)
+        try await h.waitPastReconcile()
+        h.assertOnlyAlerts(items)
+    }
+
     /// The item is a reminder whose title has `word` and whose citation is those words in `segment` of
     /// the transcript as it is now.
     private func assertCites(_ item: OrganizedItem, _ word: String, segment: UUID, in source: Source, line: UInt = #line) throws {
@@ -461,6 +600,35 @@ private final class FakeNotificationCenter: ReminderRequestCenter {
 
     func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
         for id in identifiers { pending[id] = nil }
+    }
+}
+
+/// Organizes with the real rules, then runs `whileOrganizing` once before the result comes back, as if
+/// the user did something while the organizer was still running.
+@MainActor
+private final class PausedOrganizer {
+    var whileOrganizing: (() throws -> Void)?
+    /// What the organizer read, each time it ran.
+    private(set) var transcripts: [String] = []
+    private let runner = CaptureOrganizerRunner()
+
+    func organizer(_ workspace: MemoryWorkspaceModel) -> CaptureFiler.Organize {
+        { [self] transcript, mode, listNames, preference, language, now in
+            transcripts.append(transcript)
+            let outcome = await runner.organize(
+                transcript: transcript,
+                mode: mode,
+                listNames: listNames,
+                preference: preference,
+                language: language,
+                now: now
+            )
+            if let act = whileOrganizing {
+                whileOrganizing = nil
+                do { try act() } catch { XCTFail("\(error)") }
+            }
+            return outcome
+        }
     }
 }
 
@@ -669,9 +837,14 @@ private final class Harness {
         app.workspace.handleVaultLockTransition(locked: true)
     }
 
-    func unlock(_ app: LaunchedApp) {
+    /// Protected data is back, before the app hears of it (or before it is launched again).
+    func unlockDevice() {
         DebugHooks.simulatedLock = false
         keys.setDeviceLocked(false)
+    }
+
+    func unlock(_ app: LaunchedApp) {
+        unlockDevice()
         app.workspace.handleVaultLockTransition(locked: false)
         app.store.loadIfNeeded()
     }

@@ -417,7 +417,12 @@ and control, and `phonememory://capture?mode=later`.
   after that, nothing is filed or scheduled from them: the result says "It
   changed in Notebook while it was being organized, so nothing was filed yet",
   and it is organized again at the next launch or unlock, while other captures
-  go on. Only a new revision with the same words is filed, with its citations
+  go on. If the iPhone locks before changed words can be read, nothing is
+  filed or scheduled from the words the organizer read, even briefly: the
+  capture waits for unlock ("It changed in Notebook while it was being
+  organized; it is organized from the changed words then."). One that only
+  locks while it is organized, unchanged, is filed and alerted at once as a
+  locked capture. Only a new revision with the same words is filed, with its citations
   moved to it. "Organize with rules" on a card whose words keep changing leaves
   its items as they were and asks to try again.
 - **Filed means on disk.** A capture counts as filed only once the organized
@@ -654,8 +659,8 @@ is closed before unlock:
    real lists when the capture is filed.
 4. **Reminders** are scheduled immediately as local notifications, so they fire
    even if the iPhone isn't unlocked first. The exception is a capture
-   corrected in Notebook while it was spoken (see Spoken capture), which waits
-   for unlock.
+   corrected in Notebook while it was spoken or organized (see Spoken
+   capture), which waits for unlock.
 5. **Staging.** The organized result is sealed to the vault's public key and
    staged (`sealed-while-locked/<id>.sealed`, class B). A content-free entry
    joins the pending queue (Complete Until First User Authentication, class C).
@@ -706,6 +711,11 @@ scheduled then.
   doesn't fit a correction is kept for review but not filed; a capture
   corrected while spoken and stopped while locked alerts only after unlock,
   from the correction, while an uncorrected locked capture alerts at once;
+  a capture corrected while the organizer runs (paused in the test), then
+  locked, requests nothing until unlock and then only the correction, once
+  across relaunches, or nothing if it is forgotten first; one that only locks
+  meanwhile alerts at once, and one corrected without a lock is filed from the
+  correction;
   and **Organize with rules** with the organizer's folder unwritable reports
   the error and changes no card or reminder. A UI test tour drives
   every screen, the widget and control galleries, Spotlight, a simulated locked

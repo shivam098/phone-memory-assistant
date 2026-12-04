@@ -208,6 +208,11 @@ final class CaptureFiler {
         case .superseded:
             // Nothing is filed or scheduled from words that are no longer the transcript.
             return .failed("\(Self.supersededMessage) \(intentKept ? Self.queuedMessage : Self.notQueuedMessage)")
+        case .changedWhileLocked:
+            // Its pending note organizes it from the changed words at unlock.
+            return intentKept
+                ? .savedForLater(note: Self.changedWhileLockedNote)
+                : .failed("\(Self.changedWhileLockedReason) \(Self.notQueuedMessage)")
         }
         switch outcome {
         case .organized(let output, let reason):
@@ -241,6 +246,9 @@ final class CaptureFiler {
         case forgotten
         /// Its words were still changing after `maxReorganizeRuns` runs: nothing may be filed from them.
         case superseded
+        /// It changed in Notebook while it was being organized, then the iPhone locked, so the changed
+        /// words can't be read: nothing may be filed or scheduled from the words that were organized.
+        case changedWhileLocked
     }
 
     /// Said when a capture's words changed every time it was organized, so nothing was filed.
@@ -248,10 +256,14 @@ final class CaptureFiler {
     /// Why a capture finished on a locked iPhone isn't organized before unlock.
     static let correctedWhileLockedReason = "You corrected it in Notebook while you spoke, and your correction can't be read while your iPhone is locked, so nothing was organized or scheduled from it."
     static let correctedWhileLockedNote = "You corrected it in Notebook while you spoke; it is organized from your correction then."
+    /// Why a capture changed while it was organized isn't filed before unlock.
+    static let changedWhileLockedReason = "It changed in Notebook while it was being organized, and the change can't be read while your iPhone is locked, so nothing was organized or scheduled from it."
+    static let changedWhileLockedNote = "It changed in Notebook while it was being organized; it is organized from the changed words then."
 
     /// Runs the organizer, then checks that the transcript it read is still the one in the vault: work
     /// for a transcript forgotten meanwhile is dropped, and a transcript corrected meanwhile is organized
-    /// again from the corrected words, up to `maxReorganizeRuns` times.
+    /// again from the corrected words, up to `maxReorganizeRuns` times. If the vault locked meanwhile, the
+    /// words are kept only if the transcript last read before the lock is the one organized.
     private func organizeLatest(
         _ source: Source,
         mode: QuickCaptureMode,
@@ -263,6 +275,7 @@ final class CaptureFiler {
         var run = 0
         while true {
             run += 1
+            let readBefore = workspace?.lastReadRevisions[current.id]
             let outcome = await organize(
                 current.authoritativeText,
                 mode,
@@ -272,10 +285,11 @@ final class CaptureFiler {
                 now
             )
             if wasForgotten(current.id) { return .forgotten }
-            guard let latest = workspace?.sources.first(where: { $0.id == current.id }),
-                  latest.revision != current.revision else {
-                return .organized(outcome, current)
+            guard let latest = workspace?.sources.first(where: { $0.id == current.id }) else {
+                // Not readable (locked): changed before the lock if a newer revision was read meanwhile.
+                return workspace?.lastReadRevisions[current.id] == readBefore ? .organized(outcome, current) : .changedWhileLocked
             }
+            guard latest.revision != current.revision else { return .organized(outcome, current) }
             guard run < Self.maxReorganizeRuns else {
                 // Same words in a newer revision can be filed; changed words can't.
                 return latest.authoritativeText == current.authoritativeText ? .organized(outcome, current) : .superseded
@@ -475,6 +489,9 @@ final class CaptureFiler {
             case .superseded:
                 // Still changing: organized again at the next launch or unlock; the others go on.
                 continue
+            case .changedWhileLocked:
+                // Organized again from the changed words at unlock.
+                return
             }
             // The iPhone may have locked while the model was running.
             guard store.isLoaded else { return }
@@ -562,6 +579,8 @@ final class CaptureFiler {
             return "That transcript was forgotten, so nothing was filed."
         case .superseded:
             return "It changed in Notebook while it was being organized, so its items weren't changed. Try again."
+        case .changedWhileLocked:
+            return "It changed in Notebook while it was being organized, and your iPhone locked, so its items weren't changed. Try again after unlocking."
         }
         guard store.isLoaded else { return "Your iPhone locked. Try again after unlocking." }
         switch outcome {
