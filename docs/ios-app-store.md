@@ -13,6 +13,13 @@ xcodebuild archive -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemory
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM=
 ```
 
+Use this archive for **package inspection only**. Exporting an unsigned archive
+can produce an Apple Distribution-signed IPA that lacks the requested App Group
+and Time Sensitive entitlements. For release, archive with distribution-capable
+signing, then inspect the entitlements in the actual IPA's app and extension
+against their embedded profiles. Both need the App Group; only the app needs
+Time Sensitive notifications. An `EXPORT SUCCEEDED` message does not verify them.
+
 ### What was in the archive
 
 - Xcode 27.2, iPhoneOS 27.2 SDK; both executables are arm64, iPhone only,
