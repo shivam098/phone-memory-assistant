@@ -284,11 +284,47 @@ final class ScreenshotTourTests: XCTestCase {
         closeControlCenter(springboard)
     }
 
-    /// App Shortcuts are registered: Spotlight offers them, and the Shortcuts app lists all three.
+    func test04_ShortcutsLibraryAndOpenLaterStack() {
+        let app = makeApp()
+        app.launch()
+        XCTAssertTrue(app.buttons["captureButton"].waitForExistence(timeout: 20))
+        let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
+        shortcuts.activate()
+        let welcome = shortcuts.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "New in Shortcuts")).firstMatch
+        if welcome.waitForExistence(timeout: 3) {
+            let next = shortcuts.buttons["Continue"]
+            guard next.exists else { return XCTFail("Shortcuts onboarding has no Continue button") }
+            next.tap()
+        }
+        let capture = shortcuts.staticTexts["Capture a thought"].firstMatch
+        if !capture.waitForExistence(timeout: 3) {
+            // On first use, Library opens inside the user's empty "All Shortcuts" folder.
+            let library = shortcuts.navigationBars.buttons["Library"].firstMatch
+            if library.exists && library.isHittable { library.tap() }
+            saveHierarchy(shortcuts, "42a-shortcuts-library")
+            let collection = shortcuts.buttons["Phone Memory"]
+            guard collection.waitForExistence(timeout: 10) else { return XCTFail("Phone Memory is missing from Library > Apps") }
+            collection.tap()
+        }
+        for title in ["Capture a thought", "Add to Later stack", "Show Later stack"] {
+            XCTAssertTrue(shortcuts.staticTexts[title].firstMatch.waitForExistence(timeout: 10),
+                          "The Shortcuts app doesn't list '\(title)'")
+        }
+        snap("42-shortcuts-app")
+        let show = shortcuts.otherElements["Show Later stack"].buttons.firstMatch
+        guard show.exists else { return XCTFail("The Show Later stack action has no run button") }
+        show.tap()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "The shortcut didn't open Phone Memory")
+        XCTAssertTrue(app.textFields["Add to Later stack"].waitForExistence(timeout: 10),
+                      "The shortcut didn't navigate to the Later stack")
+    }
+
     func test04_SpotlightAppShortcuts() {
+        let app = makeApp()
+        app.launch()
+        XCTAssertTrue(app.buttons["captureButton"].waitForExistence(timeout: 20))
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let spotlight = XCUIApplication(bundleIdentifier: "com.apple.Spotlight")
-        closeControlCenter(springboard)
         for (query, name) in [("Phone Memory", "40-spotlight-app-shortcuts"), ("Later stack", "41-spotlight-later-stack")] {
             XCUIDevice.shared.press(.home)
             sleep(2)
@@ -297,22 +333,20 @@ final class ScreenshotTourTests: XCTestCase {
             from.press(forDuration: 0.05, thenDragTo: to)
             let field = spotlight.textFields["SpotlightSearchField"]
             XCTAssertTrue(field.waitForExistence(timeout: 5), "Spotlight didn't open")
+            let clear = field.buttons["Clear text"].firstMatch
+            if clear.exists && clear.isHittable { clear.tap() }
             field.typeText(query)
-            sleep(3)
+            if query == "Later stack" {
+                for title in ["Show Later stack", "Add to Later stack"] {
+                    XCTAssertTrue(spotlight.descendants(matching: .any)[title].firstMatch.waitForExistence(timeout: 20),
+                                  "Spotlight doesn't offer '\(title)'")
+                }
+            } else {
+                sleep(3)
+            }
+            saveHierarchy(spotlight, name)
             snap(name)
         }
-        XCTAssertTrue(spotlight.staticTexts["Show Later stack"].exists, "Spotlight doesn't offer 'Show Later stack'")
-        XCTAssertTrue(spotlight.staticTexts["Add to Later stack"].exists, "Spotlight doesn't offer 'Add to Later stack'")
-        XCUIDevice.shared.press(.home)
-        sleep(1)
-        let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
-        shortcuts.activate()
-        let capture = shortcuts.staticTexts["Capture a thought"].firstMatch
-        XCTAssertTrue(capture.waitForExistence(timeout: 10), "The Shortcuts app doesn't list 'Capture a thought'")
-        XCTAssertTrue(shortcuts.staticTexts["Add to Later stack"].exists)
-        XCTAssertTrue(shortcuts.staticTexts["Show Later stack"].exists)
-        sleep(1)
-        snap("42-shortcuts-app")
         XCUIDevice.shared.press(.home)
     }
 

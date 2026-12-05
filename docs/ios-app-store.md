@@ -82,6 +82,20 @@ These are synthetic tests, not evidence of participant agreement or verified
 hardware behavior. No live provider, microphone, UI screenshot tour, signing,
 account portal or upload was used.
 
+### Shortcuts and Spotlight on iPhone 17 Pro Simulator
+
+On a fresh, locally signed iOS 27.2 Simulator build, Shortcuts showed all
+three actions in **Library → Apps → Phone Memory**, not in the user's
+**All Shortcuts** folder. Tapping **Show Later stack** brought the app to the
+foreground and opened the Later stack editor. This test does not run the two
+microphone actions or test the physical Action button.
+
+Spotlight is a separate, **failing** check: after first launch and again
+after a simulator reboot, searching `Later stack` did not show **Add to Later
+stack** or **Show Later stack**. The test retains the result hierarchy and
+screenshots. Do not treat Shortcuts library registration as evidence that
+Spotlight discovery works; check both on the signed handset candidate.
+
 ### Remaining publication gates
 
 1. **Owner-approved policy and support:** obtain the publisher’s actual
