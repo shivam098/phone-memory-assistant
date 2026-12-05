@@ -50,7 +50,8 @@ and separate `offline` default vs `cloud` Android flavors). `spec/fixtures/`
 provides shared conformance vectors run by both `:core` and `apple/MemoryCore`,
 and `apple/` includes `MemoryCore`, `PhoneMemoryMac` and `PhoneMemoryiOS`
 (with [speak to organize](#speak-to-organize), the `PhoneMemoryWidgets`
-extension and a Simulator UI-test tour).
+extension and a Simulator UI-test tour). The [iOS packaging check](ios-app-store.md)
+covers an unsigned Release archive, not App Store approval or device validation.
 Nothing has been validated on a physical handset yet (neither the OnePlus 8T nor
 a physical iPhone has been attached). All-day capture, overnight transcription,
 battery use, signed macOS distribution checks and R1 language and insight
@@ -1082,12 +1083,16 @@ development workflow.
   controls; the indicator itself is not a pause button. Test both while locked
   and backgrounded on a physical iPhone. Pause if the controls cannot be kept
   available. A call or headset loss interrupts; its end is not a Resume gesture.
+  In the iPhone recorder, granting the first microphone prompt leaves the
+  session stopped; recording requires another **Start Recording** press.
 - Request a `BGProcessingTask` with [`requiresExternalPower`](https://developer.apple.com/documentation/backgroundtasks/bgprocessingtaskrequest/requiresexternalpower)
   set on its request. iOS chooses when to run it. Check charge level, Low Power
   Mode, `ProcessInfo.thermalState` and **pending-class** access; checkpoint on
   expiration. A locked journal does not block eligible ASR. Run **Process now**
   as visible, cancellable foreground work. A cloud job also sets
-  `requiresNetworkConnectivity`.
+  `requiresNetworkConnectivity`. If local recorder ASR is unavailable, cannot
+  decode the audio, fails, or returns no words, keep the encrypted input pending
+  for retry. Do not file or stage a diagnostic as a transcript or change providers.
 - Bundle or locally import models and exercise both tasks on device. Use
   [Complete Until First User Authentication](https://developer.apple.com/documentation/foundation/fileprotectiontype/completeuntilfirstuserauthentication)
   (class C) for sealed pending audio and [AfterFirstUnlockThisDeviceOnly](https://developer.apple.com/documentation/security/ksecattraccessibleafterfirstunlockthisdeviceonly)

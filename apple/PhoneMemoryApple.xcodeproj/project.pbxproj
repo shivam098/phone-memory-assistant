@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		04253AD0A1BF4309167F3D76 /* CaptureLiveActivityController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9069078389130DE2D9E330C7 /* CaptureLiveActivityController.swift */; };
+		06A4A31755F87FC9772EC40E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 566472BE4E0EA332498CD239 /* Assets.xcassets */; };
 		0B73BCD781D056595188A505 /* QuickCaptureCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 784E55CAF9A18BE68734FDA7 /* QuickCaptureCoordinator.swift */; };
 		1B7D1FF8F0F18D921EDC263F /* SpeakView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 204006C09211F438DF5C47BF /* SpeakView.swift */; };
 		21242CD00192817B2DE29A4F /* IOSAudioAndBackgroundServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = D458D9DE1C0DEFA5430CF16D /* IOSAudioAndBackgroundServices.swift */; };
@@ -33,6 +34,7 @@
 		A7794B3CB1DEC88AC9660E9E /* CaptureIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B08DE1FB39444D70A41075E0 /* CaptureIntents.swift */; };
 		A808E3FA06F3C5098E810E43 /* ReminderScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA386C520676EAE511F7A7A6 /* ReminderScheduler.swift */; };
 		AB7F82BDBB7106A8267247EC /* CaptureFiler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16A514CEB440460AAAE89264 /* CaptureFiler.swift */; };
+		B224E1A41FB5F2F12B6CD284 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9170D0B7F5B54493432C2DD1 /* PrivacyInfo.xcprivacy */; };
 		CB6F1330FDA102CD8405624F /* CaptureIntentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A19570FE87B2E52359911E86 /* CaptureIntentTests.swift */; };
 		CDB40A4AEBF68B6062FD619E /* CaptureActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3C6692D62DB678D08077AC4 /* CaptureActivityAttributes.swift */; };
 		CDEA2CD56CD3824123B94DDB /* SharedCaptureState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CCB5385C37E21CA9D7F293B /* SharedCaptureState.swift */; };
@@ -40,8 +42,10 @@
 		CF7774038D98BA43CE6AB17F /* SpeechModelSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = F291BA3525A22266B7C07827 /* SpeechModelSetup.swift */; };
 		D3D2DD9AB7A6DEB9C92C5DC7 /* ScreenshotTourTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A798C7BD9AC65419ABEE23BA /* ScreenshotTourTests.swift */; };
 		D57B2EF1C0FCA17FED8EC0D5 /* CaptureControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1596FE280E7DC39D63C55D9D /* CaptureControls.swift */; };
+		D69DDBC604F15109E84FCBBE /* RecorderStartTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DBF20D0B7630AC17211E0CB /* RecorderStartTests.swift */; };
 		D919D93F88175C75F0F1BB84 /* CaptureIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B08DE1FB39444D70A41075E0 /* CaptureIntents.swift */; };
 		DD33E83AB67F64498539F858 /* MoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F4581ED01C6C851D47DB540 /* MoreView.swift */; };
+		E6065EBDD17E26E70A5A4353 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 0409F942F777F5D2399F9539 /* PrivacyInfo.xcprivacy */; };
 		E9C1C8A2D3AD11340327A8EC /* CaptureFilerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54294EE3CECACCD9FC0B27C6 /* CaptureFilerTests.swift */; };
 		F83674869A04034D852DFD2C /* MacAudioAndPowerServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73016F0833B3F5DB9F4ABD1B /* MacAudioAndPowerServices.swift */; };
 		FBFA4405A8C5DF57A4B61525 /* MemoryCore in Frameworks */ = {isa = PBXBuildFile; productRef = 342CEEB5E30BC7DAEE6C98A4 /* MemoryCore */; };
@@ -86,6 +90,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		0409F942F777F5D2399F9539 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		0422BA0503AC4E743E27E1CC /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppServices.swift; sourceTree = "<group>"; };
 		0AF6EBAE4A90FF5F18EA7253 /* PhoneMemoryiOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PhoneMemoryiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		0F4581ED01C6C851D47DB540 /* MoreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreView.swift; sourceTree = "<group>"; };
@@ -99,7 +104,9 @@
 		298AFA61045D0BAA0474AE1B /* PhoneMemoryiOSUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PhoneMemoryiOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		2BA621513212AA6A7E4640B8 /* PhoneMemoryWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = PhoneMemoryWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		2CCB5385C37E21CA9D7F293B /* SharedCaptureState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedCaptureState.swift; sourceTree = "<group>"; };
+		2DBF20D0B7630AC17211E0CB /* RecorderStartTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecorderStartTests.swift; sourceTree = "<group>"; };
 		54294EE3CECACCD9FC0B27C6 /* CaptureFilerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFilerTests.swift; sourceTree = "<group>"; };
+		566472BE4E0EA332498CD239 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		5B964CD4ED22C5CA25D84472 /* PhoneMemoryiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMemoryiOSApp.swift; sourceTree = "<group>"; };
 		5FBC1811E549D3C588151331 /* PhoneMemoryMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMemoryMacApp.swift; sourceTree = "<group>"; };
 		69CF53997375676BBD769C77 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
@@ -107,6 +114,7 @@
 		784E55CAF9A18BE68734FDA7 /* QuickCaptureCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickCaptureCoordinator.swift; sourceTree = "<group>"; };
 		7983BFE116F3349D5EB87EFF /* DebugHooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugHooks.swift; sourceTree = "<group>"; };
 		9069078389130DE2D9E330C7 /* CaptureLiveActivityController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureLiveActivityController.swift; sourceTree = "<group>"; };
+		9170D0B7F5B54493432C2DD1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		96F03E0A3E04749EAABEC8CB /* CaptureOrganizerRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureOrganizerRunner.swift; sourceTree = "<group>"; };
 		A19570FE87B2E52359911E86 /* CaptureIntentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureIntentTests.swift; sourceTree = "<group>"; };
 		A685CBCC262AFDCCC987CBAD /* CaptureSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureSettings.swift; sourceTree = "<group>"; };
@@ -165,6 +173,8 @@
 				E45A43DD6B7901486791FDCF /* Packages */,
 				CC4BFDB4C9152FC43F438F15 /* PhoneMemoryiOSTests */,
 				D318378B1DAA5027D74B725D /* PhoneMemoryiOSUITests */,
+				B934C844F4B045CDF347B41E /* Resources */,
+				611CBFBA274F663466C98FEF /* Resources */,
 				CA717AE701A360426B3672FC /* Shared */,
 				08E656435D1FFDF4EF9D8FDA /* Sources */,
 				F4468D895BACCDE2E7C3DE01 /* Sources */,
@@ -204,6 +214,25 @@
 			path = QuickCapture;
 			sourceTree = "<group>";
 		};
+		611CBFBA274F663466C98FEF /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				0409F942F777F5D2399F9539 /* PrivacyInfo.xcprivacy */,
+			);
+			name = Resources;
+			path = PhoneMemoryWidgets/Resources;
+			sourceTree = "<group>";
+		};
+		B934C844F4B045CDF347B41E /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				566472BE4E0EA332498CD239 /* Assets.xcassets */,
+				9170D0B7F5B54493432C2DD1 /* PrivacyInfo.xcprivacy */,
+			);
+			name = Resources;
+			path = PhoneMemoryiOS/Resources;
+			sourceTree = "<group>";
+		};
 		CA717AE701A360426B3672FC /* Shared */ = {
 			isa = PBXGroup;
 			children = (
@@ -220,6 +249,7 @@
 			children = (
 				54294EE3CECACCD9FC0B27C6 /* CaptureFilerTests.swift */,
 				A19570FE87B2E52359911E86 /* CaptureIntentTests.swift */,
+				2DBF20D0B7630AC17211E0CB /* RecorderStartTests.swift */,
 			);
 			path = PhoneMemoryiOSTests;
 			sourceTree = "<group>";
@@ -300,6 +330,7 @@
 			buildConfigurationList = B6D843FAED44950C400F477B /* Build configuration list for PBXNativeTarget "PhoneMemoryWidgets" */;
 			buildPhases = (
 				C4B576100B60259700B2F059 /* Sources */,
+				16E2BF67EC65E9C794697FAE /* Resources */,
 			);
 			buildRules = (
 			);
@@ -354,6 +385,7 @@
 			buildConfigurationList = 8C030EA44364206CE5430051 /* Build configuration list for PBXNativeTarget "PhoneMemoryiOS" */;
 			buildPhases = (
 				3A64582BE650BE1A8E1644FE /* Sources */,
+				5D61B7AF11741F8B8BA59F00 /* Resources */,
 				0502815982AEA4AA730D614F /* Frameworks */,
 				BCB19E719A09AC68D001CB24 /* Embed Foundation Extensions */,
 			);
@@ -410,6 +442,26 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXResourcesBuildPhase section */
+		16E2BF67EC65E9C794697FAE /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E6065EBDD17E26E70A5A4353 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5D61B7AF11741F8B8BA59F00 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				06A4A31755F87FC9772EC40E /* Assets.xcassets in Resources */,
+				B224E1A41FB5F2F12B6CD284 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		3A64582BE650BE1A8E1644FE /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -456,6 +508,7 @@
 			files = (
 				E9C1C8A2D3AD11340327A8EC /* CaptureFilerTests.swift in Sources */,
 				CB6F1330FDA102CD8405624F /* CaptureIntentTests.swift in Sources */,
+				D69DDBC604F15109E84FCBBE /* RecorderStartTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

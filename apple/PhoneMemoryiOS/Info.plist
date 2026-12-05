@@ -41,7 +41,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Phone Memory uses the microphone only after you start a capture or a recording, in the app or from a control, a widget, Siri or the Action button. Spoken thoughts are transcribed on this iPhone; recordings are too, unless you turn on a cloud provider.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Phone Memory turns your spoken thoughts into text on this iPhone so they can be organized. Speech recognition never sends your audio off this iPhone.</string>
+	<string>Apple speech recognition transcribes spoken thoughts and recordings on this iPhone. If you choose cloud transcription for the recorder, recording audio goes to the provider you configure instead.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

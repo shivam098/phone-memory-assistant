@@ -611,24 +611,70 @@ final class SpecFixturesTests: XCTestCase {
         XCTAssertEqual(0xF0, adtsData[1] & 0xF0)
     }
 
+    private struct StubTranscriber: OnDeviceSpeechTranscriber {
+        var producerId: String { "StubLocalASR/1.0" }
+        func transcribe(aacData: Data, durationMs: Int64) async throws -> [Segment] {
+            [Segment(order: 1, text: "Spare cable नीले डिब्बे में रखा है और कल मैं रिपोर्ट भेजूँगा।",
+                     provenance: .localAsr, producer: producerId, startMs: 0, endMs: durationMs)]
+        }
+    }
+
+    @MainActor
+    func testUnavailableRecorderSpeechKeepsPendingAudioAcrossLockAndRetry() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = InMemoryKeyMaterialStore()
+        let credentials = InMemoryCredentialStore()
+        let unavailable = AppleOnDeviceSpeechTranscriber(availableRecognition: { nil })
+        let ws = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: credentials,
+                                          transcriber: unavailable)
+        let writer = try InMemoryAacCaptureWriter()
+        writer.appendMono16kSamples((0..<kSampleRate).map { Float(sin(Double($0) * 0.1) * 0.2) })
+        let audio = writer.flushAndReset()
+        XCTAssertFalse(audio.isEmpty)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let coverage = Coverage(phase: .stopped, sample: Int64(kSampleRate), lastAt: now, mode: .companion)
+        try ws.enqueueCompletedCapture(aacData: audio, createdAtMs: now, mode: .companion, processPolicy: .onCharge,
+                                       bufferPolicy: .off, coverage: coverage, shouldProcessImmediately: false)
+        let pending = try XCTUnwrap(ws.pendingRecords.first)
+        let eligible = PowerThermalEligibility(isOnExternalPower: true, isLowPowerModeEnabled: false, thermalState: .nominal)
+
+        keys.setDeviceLocked(true)
+        ws.handleVaultLockTransition(locked: true)
+        await ws.runAutomaticChargingPass { eligible }
+        XCTAssertEqual(try ws.pendingStore.listRecords(), [pending])
+        XCTAssertTrue(ws.statusBanner?.contains("On-device speech is unavailable") == true)
+
+        keys.setDeviceLocked(false)
+        let failing = AppleOnDeviceSpeechTranscriber(availableRecognition: {
+            { request, reply in
+                XCTAssertTrue(request.requiresOnDeviceRecognition)
+                reply(nil, NSError(domain: "SyntheticSpeech", code: 1,
+                                   userInfo: [NSLocalizedDescriptionKey: "Synthetic recognizer interruption"]))
+            }
+        })
+        let unlocked = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: credentials,
+                                                transcriber: failing)
+        XCTAssertTrue(unlocked.sources.isEmpty, "A failure must not seal a transcript that appears on unlock")
+        await unlocked.runAutomaticChargingPass { eligible }
+        XCTAssertTrue(unlocked.statusBanner?.contains("Synthetic recognizer interruption") == true,
+                      unlocked.statusBanner ?? "No transcription failure was reported")
+        XCTAssertTrue(unlocked.sources.isEmpty)
+        XCTAssertEqual(try unlocked.pendingStore.listRecords(), [pending])
+
+        let retry = try MemoryWorkspaceModel(baseDirectoryURL: dir, keyStore: keys, credentialStore: credentials,
+                                             transcriber: StubTranscriber())
+        XCTAssertTrue(retry.sources.isEmpty)
+        XCTAssertEqual(retry.pendingRecords, [pending])
+        XCTAssertEqual(try retry.pendingStore.decryptPendingAudio(for: pending), audio)
+        await retry.runAutomaticChargingPass { eligible }
+        XCTAssertTrue(try retry.pendingStore.listRecords().isEmpty)
+        XCTAssertEqual(retry.sources.map(\.id), [pending.id])
+        XCTAssertEqual(retry.sources.first?.segments.first?.producer, StubTranscriber().producerId)
+    }
+
     @MainActor
     func testWorkspaceEndToEndPendingQueueThermalGateAndZeroPlaintextFiles() async throws {
-        struct StubTranscriber: OnDeviceSpeechTranscriber {
-            var producerId: String { "StubLocalASR/1.0" }
-            func transcribe(aacData: Data, durationMs: Int64) async throws -> [Segment] {
-                [
-                    Segment(
-                        order: 1,
-                        text: "Spare cable नीले डिब्बे में रखा है और कल मैं रिपोर्ट भेजूँगा।",
-                        provenance: .localAsr,
-                        producer: producerId,
-                        startMs: 0,
-                        endMs: durationMs
-                    )
-                ]
-            }
-        }
-
         let wsDir = FileManager.default.temporaryDirectory.appendingPathComponent("memcore-ws-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: wsDir) }
 

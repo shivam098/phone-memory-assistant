@@ -45,6 +45,8 @@ targets:
     sources:
       - path: PhoneMemoryiOS/Sources
       - path: PhoneMemoryiOS/Shared
+      - path: PhoneMemoryiOS/Resources
+        buildPhase: resources
     info:
       path: PhoneMemoryiOS/Info.plist
       properties:
@@ -63,7 +65,7 @@ targets:
             CFBundleURLSchemes:
               - phonememory
         NSMicrophoneUsageDescription: Phone Memory uses the microphone only after you start a capture or a recording, in the app or from a control, a widget, Siri or the Action button. Spoken thoughts are transcribed on this iPhone; recordings are too, unless you turn on a cloud provider.
-        NSSpeechRecognitionUsageDescription: Phone Memory turns your spoken thoughts into text on this iPhone so they can be organized. Speech recognition never sends your audio off this iPhone.
+        NSSpeechRecognitionUsageDescription: Apple speech recognition transcribes spoken thoughts and recordings on this iPhone. If you choose cloud transcription for the recorder, recording audio goes to the provider you configure instead.
         NSSupportsLiveActivities: true
         UIBackgroundModes:
           - audio
@@ -83,6 +85,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.phonememory.ios
         PRODUCT_NAME: PhoneMemoryiOS
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
     dependencies:
       - package: MemoryCore
@@ -102,6 +105,8 @@ targets:
     sources:
       - path: PhoneMemoryWidgets/Sources
       - path: PhoneMemoryiOS/Shared
+      - path: PhoneMemoryWidgets/Resources
+        buildPhase: resources
     info:
       path: PhoneMemoryWidgets/Info.plist
       properties:

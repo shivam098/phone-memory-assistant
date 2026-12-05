@@ -200,6 +200,7 @@ public final class PendingCaptureStore: @unchecked Sendable {
 
 public protocol OnDeviceSpeechTranscriber: Sendable {
     var producerId: String { get }
+    /// Return recognized words only. Throw if the recording couldn't be transcribed so it stays pending.
     func transcribe(aacData: Data, durationMs: Int64) async throws -> [Segment]
 }
 
@@ -222,58 +223,70 @@ public protocol LiveOnDeviceSpeechTranscriber: AnyObject, Sendable {
 /// never transmitting audio off-device.
 public final class AppleOnDeviceSpeechTranscriber: OnDeviceSpeechTranscriber {
     public let producerId = "apple-speech-ondevice"
+    typealias Recognize = (SFSpeechAudioBufferRecognitionRequest, @escaping (SFSpeechRecognitionResult?, Error?) -> Void) -> Void
+    private let availableRecognition: @Sendable () -> Recognize?
 
-    public init() {}
+    public convenience init() {
+        self.init(availableRecognition: {
+            guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+                  let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-IN")) ?? SFSpeechRecognizer(),
+                  recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else { return nil }
+            return { request, handler in
+                recognizer.recognitionTask(with: request, resultHandler: handler)
+            }
+        })
+    }
+
+    init(availableRecognition: @escaping @Sendable () -> Recognize?) {
+        self.availableRecognition = availableRecognition
+    }
+
+    private enum TranscriptionError: LocalizedError {
+        case unavailable, unreadableAudio, noWords
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: return "On-device speech is unavailable. Check speech permission and on-device language support, then retry."
+            case .unreadableAudio: return "The recording could not be decoded."
+            case .noWords: return "On-device speech returned no words."
+            }
+        }
+    }
 
     public func transcribe(aacData: Data, durationMs: Int64) async throws -> [Segment] {
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
-              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-IN")) ?? SFSpeechRecognizer(),
-              recognizer.isAvailable,
-              recognizer.supportsOnDeviceRecognition else {
-            return [
-                Segment(
-                    order: 1,
-                    text: "[Captured \(max(durationMs / 1000, 1))s audio — provision local speech model pack or edit transcript]",
-                    provenance: .localAsr,
-                    producer: "\(producerId)-unprovisioned",
-                    startMs: 0,
-                    endMs: max(durationMs, 1_000)
-                )
-            ]
+        guard let recognize = availableRecognition() else {
+            throw TranscriptionError.unavailable
         }
 
-        let tempFormat = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1),
+              let pcm = Self.decodeAACInMemoryToPCM(aacData: aacData, outputFormat: format) else {
+            throw TranscriptionError.unreadableAudio
+        }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = false
-
-        if let pcm = Self.decodeAACInMemoryToPCM(aacData: aacData, outputFormat: tempFormat) {
-            request.append(pcm)
-        }
+        request.append(pcm)
         request.endAudio()
 
         return try await withCheckedThrowingContinuation { continuation in
             var resumed = false
             let prod = self.producerId
-            recognizer.recognitionTask(with: request) { result, error in
+            recognize(request) { result, error in
                 guard !resumed else { return }
                 if let error {
                     resumed = true
-                    continuation.resume(returning: [
-                        Segment(
-                            order: 1,
-                            text: "[On-device ASR unavailable (\(error.localizedDescription))]",
-                            provenance: .localAsr,
-                            producer: prod,
-                            startMs: 0,
-                            endMs: max(durationMs, 1_000)
-                        )
-                    ])
+                    continuation.resume(throwing: error)
                     return
                 }
-                if let result, result.isFinal {
+                guard let result else {
                     resumed = true
-                    let segs: [Segment] = result.bestTranscription.segments.enumerated().map { idx, s in
+                    continuation.resume(throwing: TranscriptionError.noWords)
+                    return
+                }
+                if result.isFinal {
+                    resumed = true
+                    let segs: [Segment] = result.bestTranscription.segments.enumerated().compactMap { idx, s in
+                        guard !s.substring.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                         let start = Int64(s.timestamp * 1000.0)
                         let end = Int64((s.timestamp + s.duration) * 1000.0)
                         return Segment(
@@ -286,7 +299,11 @@ public final class AppleOnDeviceSpeechTranscriber: OnDeviceSpeechTranscriber {
                         )
                     }
                     if segs.isEmpty {
-                        let fallback = result.bestTranscription.formattedString.isEmpty ? "[No speech detected]" : result.bestTranscription.formattedString
+                        let fallback = result.bestTranscription.formattedString
+                        guard !fallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            continuation.resume(throwing: TranscriptionError.noWords)
+                            return
+                        }
                         continuation.resume(returning: [
                             Segment(order: 1, text: fallback, provenance: .localAsr, producer: prod, startMs: 0, endMs: max(durationMs, 1_000))
                         ])
@@ -305,8 +322,8 @@ public final class AppleOnDeviceSpeechTranscriber: OnDeviceSpeechTranscriber {
 
     private static func decodeAACInMemoryToPCM(aacData: Data, outputFormat: AVAudioFormat) -> AVAudioPCMBuffer? {
         guard !aacData.isEmpty else { return nil }
-        let blob = InMemoryAudioBlob(aacData)
-        let unmanaged = Unmanaged.passUnretained(blob)
+        let unmanaged = Unmanaged.passRetained(InMemoryAudioBlob(aacData))
+        defer { unmanaged.release() }
 
         let readProc: AudioFile_ReadProc = { clientData, position, requestCount, buffer, actualCount in
             let b = Unmanaged<InMemoryAudioBlob>.fromOpaque(clientData).takeUnretainedValue()
@@ -353,14 +370,16 @@ public final class AppleOnDeviceSpeechTranscriber: OnDeviceSpeechTranscriber {
         let chunkFrames: AVAudioFrameCount = 8_192
         var collectedSamples: [Float] = []
         while true {
-            guard let chunkBuf = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: chunkFrames) else { break }
+            guard let chunkBuf = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: chunkFrames) else { return nil }
+            // ExtAudioFileRead uses the buffer list's byte size, initially zero even with capacity.
+            chunkBuf.frameLength = chunkFrames
             var numFrames = chunkFrames
             let status = ExtAudioFileRead(ext, &numFrames, chunkBuf.mutableAudioBufferList)
-            if status != noErr || numFrames == 0 { break }
+            guard status == noErr else { return nil }
+            if numFrames == 0 { break }
             chunkBuf.frameLength = numFrames
-            if let ptr = chunkBuf.floatChannelData?[0] {
-                collectedSamples.append(contentsOf: UnsafeBufferPointer(start: ptr, count: Int(numFrames)))
-            }
+            guard let ptr = chunkBuf.floatChannelData?[0] else { return nil }
+            collectedSamples.append(contentsOf: UnsafeBufferPointer(start: ptr, count: Int(numFrames)))
         }
         guard !collectedSamples.isEmpty,
               let finalBuf = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: AVAudioFrameCount(collectedSamples.count)),
@@ -837,6 +856,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
                     try vault.saveSource(builtSource)
                 }
                 try pendingStore.removeRecord(id: rec.id)
+                if chosenAsr == .local { statusBanner = nil }
                 refreshAll(nowMs: nowMs)
             } catch {
                 statusBanner = "Pending transcription deferred: \(error.localizedDescription)"

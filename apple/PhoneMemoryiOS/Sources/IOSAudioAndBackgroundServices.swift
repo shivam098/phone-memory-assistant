@@ -103,6 +103,7 @@ public final class IOSAudioCaptureController: ObservableObject {
     public var isExternallyBusy: (@MainActor () -> Bool)?
 
     private let engine = AVAudioEngine()
+    private var requestingMicrophone = false
     private var sessionController: CaptureSessionController?
     private var aacWriter: InMemoryAacCaptureWriter?
     private var timer: Timer?
@@ -178,18 +179,40 @@ public final class IOSAudioCaptureController: ObservableObject {
     }
 
     public func startCapture() async {
-        guard let workspace else { return }
+        await startCapture(permission: AVAudioApplication.shared.recordPermission,
+                           requestPermission: { await AVAudioApplication.requestRecordPermission() },
+                           record: beginRecording)
+    }
+
+    func startCapture(permission: AVAudioApplication.recordPermission,
+                      requestPermission: @MainActor () async -> Bool,
+                      record: (MemoryWorkspaceModel) -> Void) async {
+        guard phase == .stopped, !requestingMicrophone, let workspace else { return }
         if isExternallyBusy?() == true {
             workspace.statusBanner = "Finish the spoken thought on the Speak tab first."
             return
         }
-        let permitted = await AVAudioApplication.requestRecordPermission()
-        guard permitted else {
-            lastInterruptionReason = .permission
-            workspace.statusBanner = EndReason.permission.label
+        switch permission {
+        case .granted:
+            workspace.statusBanner = nil
+            record(workspace)
             return
+        case .undetermined:
+            requestingMicrophone = true
+            defer { requestingMicrophone = false }
+            if await requestPermission() {
+                lastInterruptionReason = nil
+                workspace.statusBanner = "Microphone allowed. Tap Start Recording again to record."
+                return
+            }
+        default:
+            break
         }
+        lastInterruptionReason = .permission
+        workspace.statusBanner = "Microphone access is off. Allow it in Settings to use the recorder."
+    }
 
+    private func beginRecording(_ workspace: MemoryWorkspaceModel) {
         do {
             try activateRecordAudioSession()
             let writer = try InMemoryAacCaptureWriter()

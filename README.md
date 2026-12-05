@@ -139,6 +139,10 @@ tests exercise dispatch, not the buttons iOS actually renders.
 `PhoneMemoryiOSUITests` is a Simulator screenshot tour, not a device
 test; the header of `ScreenshotTourTests.swift` lists its inputs.
 
+For the iPhone Release archive, see [App Store packaging](docs/ios-app-store.md):
+what ships in the app and widget, remaining review blockers, and decisions
+that require the publisher. An unsigned archive is not a distributable build.
+
 ## Try speak to organize (iPhone)
 
 Say what you're thinking; the iPhone organizes it
@@ -220,6 +224,13 @@ the Later stack and reminders. Re-filing a task as a note, Later item or
 reminder turns its subtasks into tasks of their own in the same list. The earlier features remain: **Notebook**,
 **Ask**, and under **More** the Dictaphone and Companion recorder, Digest &
 cards, and Providers.
+
+In **More → Recorder**, the first **Start Recording** tap can ask for microphone
+access. Allowing it leaves the recorder stopped; tap **Start Recording** again
+to record. If on-device transcription is unavailable or fails, the recording
+stays encrypted in **Notebook → Pending Capture Queue**. After restoring speech
+permission or on-device language support, use **Process now** to retry. An
+error is not saved as transcript text, and it does not switch the job to cloud.
 
 ## Product direction
 
