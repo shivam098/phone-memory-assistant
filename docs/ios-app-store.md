@@ -90,11 +90,24 @@ three actions in **Library → Apps → Phone Memory**, not in the user's
 foreground and opened the Later stack editor. This test does not run the two
 microphone actions or test the physical Action button.
 
-Spotlight is a separate, **failing** check: after first launch and again
-after a simulator reboot, searching `Later stack` did not show **Add to Later
-stack** or **Show Later stack**. The test retains the result hierarchy and
-screenshots. Do not treat Shortcuts library registration as evidence that
-Spotlight discovery works; check both on the signed handset candidate.
+Spotlight results **varied with the observation time**. The original `Later
+stack` assertions failed on first launch and again shortly after reboot. In
+a subsequent controlled comparison on the same installed binaries, both
+Apple Settings and Phone Memory opened from local Spotlight results. The
+exact shortcut phrase, shortcut title, and `Later stack` query then returned
+native **Add to Later stack** and **Show Later stack** actions, distinct from
+web suggestions; the unchanged original assertions passed. The experiment
+does not identify the cause or guarantee when a fresh installation becomes
+discoverable. Only the Shortcuts Library action was executed. Check cold
+discovery and invocation on the signed handset candidate.
+
+A separate serial acceptance campaign at `4f7ca094` ran all 14
+`ScreenshotTourTests` methods once with their scenario-specific synthetic
+inputs on dedicated, normally signed iPhone 17 Pro simulators. **13 passed,
+1 failed, 0 skipped.** The only failure was the cold Spotlight check; it was
+not replaced by the later positive comparison. Shortcuts Library, lock-screen
+capture and the two timed-reminder scenarios passed. The campaign did not
+use a physical microphone or test the hardware Action button.
 
 ### Remaining publication gates
 
