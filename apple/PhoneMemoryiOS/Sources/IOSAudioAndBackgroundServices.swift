@@ -4,6 +4,18 @@ import Foundation
 import MediaPlayer
 import MemoryCore
 import UIKit
+import Speech
+
+struct RecorderReview: Identifiable {
+    let id = UUID()
+    let resuming: Bool
+    let mode: CaptureMode
+    let policy: DictaphoneProcessPolicy
+    let buffer: RollingBufferPolicy
+    var route: AudioProcessingRoute
+    let destination: CloudEndpointConfig?
+    let canChooseIndividualCloud: Bool
+}
 
 /// Schedules and runs iOS `BGProcessingTask` passes on external power (`requiresExternalPower = true`),
 /// checking battery state, Low Power Mode, `ProcessInfo.thermalState`, and Class C pending access,
@@ -48,9 +60,17 @@ public final class IOSBackgroundProcessingCoordinator: @unchecked Sendable {
         )
     }
 
-    public func scheduleIfPending(hasPendingWork: Bool, usesOptedInCloudAsr: Bool) {
-        guard hasPendingWork else { return }
+    @MainActor public func scheduleQueue(_ ws: MemoryWorkspaceModel) {
+        scheduleIfPending(hasPendingWork: ws.pendingRecords.contains { $0.processingRoute == .local }, usesOptedInCloudAsr: false)
+        scheduleIfPending(hasPendingWork: ws.pendingRecords.contains(where: ws.mayUpload), usesOptedInCloudAsr: true)
+    }
+
+    private func scheduleIfPending(hasPendingWork: Bool, usesOptedInCloudAsr: Bool) {
         let identifier = usesOptedInCloudAsr ? Self.cloudTaskId : Self.localTaskId
+        guard hasPendingWork else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+            return
+        }
         let request = BGProcessingTaskRequest(identifier: identifier)
         request.requiresExternalPower = true
         request.requiresNetworkConnectivity = usesOptedInCloudAsr
@@ -77,8 +97,9 @@ public final class IOSBackgroundProcessingCoordinator: @unchecked Sendable {
                 box.task.setTaskCompleted(success: false)
                 return
             }
-            await ws.runAutomaticChargingPass { Self.currentEligibility() }
-            let remaining = (try? ws.pendingStore.listRecords().isEmpty) == false
+            await ws.runAutomaticChargingPass(allowCloud: box.task.identifier == Self.cloudTaskId) { Self.currentEligibility() }
+            let remaining = ws.pendingRecords.contains { box.task.identifier == Self.cloudTaskId ? ws.mayUpload($0) : $0.processingRoute == .local }
+            if remaining { IOSBackgroundProcessingCoordinator().scheduleQueue(ws) }
             box.task.setTaskCompleted(success: !remaining)
         }
 
@@ -99,24 +120,24 @@ public final class IOSAudioCaptureController: ObservableObject {
     @Published public private(set) var elapsedSeconds: Int = 0
     @Published public private(set) var lastInterruptionReason: EndReason?
     @Published public private(set) var liveBookmarks: [PendingBookmark] = []
+    @Published private(set) var review: RecorderReview?
+    @Published private(set) var waitingForFrames = false
     /// True while a speak-to-organize capture owns the microphone; the recorder then won't start.
     public var isExternallyBusy: (@MainActor () -> Bool)?
 
     private let engine = AVAudioEngine()
     private var requestingMicrophone = false
+    private var sessionRoute: AudioProcessingRoute = .local
     private var sessionController: CaptureSessionController?
     private var aacWriter: InMemoryAacCaptureWriter?
     private var timer: Timer?
-    private var sessionStartedWallMs: Int64 = 0
     private weak var workspace: MemoryWorkspaceModel?
-    private let bgCoordinator: IOSBackgroundProcessingCoordinator
     private var pauseCommandTarget: Any?
     private var stopCommandTarget: Any?
     private var bookmarkCommandTarget: Any?
 
-    public init(workspace: MemoryWorkspaceModel?, bgCoordinator: IOSBackgroundProcessingCoordinator) {
+    public init(workspace: MemoryWorkspaceModel?) {
         self.workspace = workspace
-        self.bgCoordinator = bgCoordinator
         registerAudioAndProtectionObservers()
     }
 
@@ -178,33 +199,71 @@ public final class IOSAudioCaptureController: ObservableObject {
         }
     }
 
-    public func startCapture() async {
-        await startCapture(permission: AVAudioApplication.shared.recordPermission,
-                           requestPermission: { await AVAudioApplication.requestRecordPermission() },
-                           record: beginRecording)
+    func reviewCapture() {
+        guard phase != .active, !requestingMicrophone, let workspace else { return }
+        let resuming = phase == .paused
+        let mode = sessionController?.mode ?? workspace.captureMode
+        review = RecorderReview(resuming: resuming, mode: mode,
+            policy: sessionController?.processPolicy ?? workspace.dictaphonePolicy,
+            buffer: sessionController?.bufferPolicy ?? workspace.rollingBufferPolicy,
+            route: resuming ? sessionRoute : workspace.providerSettings.captureRoute(for: mode),
+            destination: workspace.providerSettings.cloudConfigs[.speechAsr],
+            canChooseIndividualCloud: !resuming && mode == .dictaphone && !workspace.providerSettings.offlineOnly
+                && workspace.providerSettings.captureRoute(for: mode) == .local)
     }
 
-    func startCapture(permission: AVAudioApplication.recordPermission,
-                      requestPermission: @MainActor () async -> Bool,
-                      record: (MemoryWorkspaceModel) -> Void) async {
-        guard phase == .stopped, !requestingMicrophone, let workspace else { return }
+    func cancelReview() { review = nil }
+
+    func confirmCapture(_ id: UUID, participantsAgree: Bool, shareThisRecording: Bool) async {
+        await confirmCapture(id, participantsAgree: participantsAgree, shareThisRecording: shareThisRecording, permission: AVAudioApplication.shared.recordPermission,
+            requestPermission: { await AVAudioApplication.requestRecordPermission() }) { [self] ws, approved in
+                if approved.resuming { resumeRecording() }
+                else { beginRecording(ws) }
+            }
+    }
+
+    func confirmCapture(_ id: UUID, participantsAgree: Bool, shareThisRecording: Bool = false, permission: AVAudioApplication.recordPermission,
+                        requestPermission: @MainActor () async -> Bool,
+                        record: (MemoryWorkspaceModel, RecorderReview) -> Void) async {
+        guard var approved = review, approved.id == id else { return }
+        review = nil
+        guard participantsAgree, !requestingMicrophone, let workspace,
+              phase == (approved.resuming ? .paused : .stopped) else { return }
+        guard approved.mode == workspace.captureMode, approved.policy == workspace.dictaphonePolicy,
+              approved.buffer == workspace.rollingBufferPolicy,
+              approved.route == (approved.resuming ? sessionRoute : workspace.providerSettings.captureRoute(for: approved.mode)),
+              (!shareThisRecording && approved.route == .local) || approved.destination == workspace.providerSettings.cloudConfigs[.speechAsr] else {
+            workspace.statusBanner = "Recording settings changed. Review them again."
+            return
+        }
         if isExternallyBusy?() == true {
             workspace.statusBanner = "Finish the spoken thought on the Speak tab first."
             return
         }
         switch permission {
         case .granted:
+            if shareThisRecording {
+                guard approved.canChooseIndividualCloud, let destination = approved.destination else { return }
+                do { approved.route = try workspace.approveOneRecording(id: approved.id, destination: destination) }
+                catch { workspace.statusBanner = error.localizedDescription; return }
+            }
+            if let reason = workspace.recorderPreflight(mode: approved.mode, route: approved.route) {
+                workspace.statusBanner = reason
+                return
+            }
             workspace.statusBanner = nil
-            record(workspace)
+            if !approved.resuming { sessionRoute = approved.route }
+            record(workspace, approved)
             return
         case .undetermined:
             requestingMicrophone = true
             defer { requestingMicrophone = false }
             if await requestPermission() {
                 lastInterruptionReason = nil
-                workspace.statusBanner = "Microphone allowed. Tap Start Recording again to record."
+                workspace.statusBanner = "Microphone allowed. Review participants and press Start or Resume again."
                 return
             }
+
         default:
             break
         }
@@ -212,42 +271,62 @@ public final class IOSAudioCaptureController: ObservableObject {
         workspace.statusBanner = "Microphone access is off. Allow it in Settings to use the recorder."
     }
 
+    func requestLocalSpeechSetup() async {
+        guard SFSpeechRecognizer.authorizationStatus() == .notDetermined else {
+            workspace?.statusBanner = "Check Speech Recognition in Settings and on-device language availability."
+            return
+        }
+        let status = await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+        }
+        workspace?.statusBanner = status == .authorized ? "Speech allowed. Recording has not started." : "Speech access is off. Check Settings."
+    }
+
     private func beginRecording(_ workspace: MemoryWorkspaceModel) {
         do {
             try activateRecordAudioSession()
-            let writer = try InMemoryAacCaptureWriter()
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            let controller = CaptureSessionController(
-                mode: workspace.captureMode,
-                processPolicy: workspace.dictaphonePolicy,
-                bufferPolicy: workspace.rollingBufferPolicy,
-                nowMs: nowMs
-            )
-            controller.start(nowMs: nowMs)
-            self.aacWriter = writer
-            self.sessionController = controller
-            self.sessionStartedWallMs = nowMs
-            self.liveBookmarks = []
-            self.lastInterruptionReason = nil
-
-            guard installLockScreenControls(mode: workspace.captureMode) else {
-                controller.interruptOrPause(reason: .controls, nowMs: nowMs)
-                deactivateAudioSession()
-                phase = .paused
-                lastInterruptionReason = .controls
-                workspace.statusBanner = EndReason.controls.label
-                return
+            try prepareRecording(workspace) { controller, writer in
+                guard installLockScreenControls(mode: controller.mode) else {
+                    clearLockScreenControls()
+                    deactivateAudioSession()
+                    return false
+                }
+                waitingForFrames = true
+                try installTapAndStartEngine(controller: controller, writer: writer)
+                return true
             }
-
-            try installTapAndStartEngine(controller: controller, writer: writer)
-            self.phase = .active
+            guard phase == .active else { return }
             updateLockScreenNowPlaying(mode: workspace.captureMode)
             startElapsedTimer()
         } catch {
+            waitingForFrames = false
+            sessionController = nil
+            aacWriter = nil
             deactivateAudioSession()
             clearLockScreenControls()
             phase = .stopped
             workspace.statusBanner = "Failed to start iOS recording: \(error.localizedDescription)"
+        }
+    }
+
+    func prepareRecording(_ workspace: MemoryWorkspaceModel,
+                          startWithControls: (CaptureSessionController, InMemoryAacCaptureWriter) throws -> Bool) throws {
+        let writer = try InMemoryAacCaptureWriter()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let controller = CaptureSessionController(mode: workspace.captureMode, processPolicy: workspace.dictaphonePolicy,
+            bufferPolicy: workspace.rollingBufferPolicy, nowMs: nowMs)
+        controller.start(nowMs: nowMs)
+        aacWriter = writer
+        sessionController = controller
+        liveBookmarks = []
+        lastInterruptionReason = nil
+        if try startWithControls(controller, writer) {
+            phase = .active
+        } else {
+            controller.interruptOrPause(reason: .controls, nowMs: nowMs)
+            phase = .paused
+            lastInterruptionReason = .controls
+            workspace.statusBanner = EndReason.controls.label
         }
     }
 
@@ -256,22 +335,27 @@ public final class IOSAudioCaptureController: ObservableObject {
     }
 
     public func pauseForSystemEvent(reason: EndReason) {
+        cancelReview()
         guard phase == .active, let controller = sessionController else { return }
+        timer?.invalidate()
+        timer = nil
         stopEngineTapOnly()
         deactivateAudioSession()
         clearLockScreenControls()
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         controller.interruptOrPause(reason: reason, nowMs: nowMs)
         phase = .paused
+        waitingForFrames = false
         lastInterruptionReason = reason
         workspace?.statusBanner = "Recording paused: \(reason.label). Tap Resume explicitly in app to continue."
     }
 
-    public func resumeByUser() {
+    private func resumeRecording() {
         guard phase == .paused, let controller = sessionController, let writer = aacWriter, let workspace else { return }
         do {
             try activateRecordAudioSession()
             guard installLockScreenControls(mode: controller.mode) else {
+                clearLockScreenControls()
                 deactivateAudioSession()
                 lastInterruptionReason = .controls
                 workspace.statusBanner = EndReason.controls.label
@@ -279,11 +363,16 @@ public final class IOSAudioCaptureController: ObservableObject {
             }
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             controller.resumeByUser(nowMs: nowMs)
+            waitingForFrames = true
             try installTapAndStartEngine(controller: controller, writer: writer)
             phase = .active
             lastInterruptionReason = nil
             updateLockScreenNowPlaying(mode: controller.mode)
+            startElapsedTimer()
         } catch {
+            waitingForFrames = false
+            controller.interruptOrPause(reason: .noInput, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+            clearLockScreenControls()
             deactivateAudioSession()
             workspace.statusBanner = "Could not resume recording: \(error.localizedDescription)"
         }
@@ -298,6 +387,8 @@ public final class IOSAudioCaptureController: ObservableObject {
     }
 
     public func stopCapture() {
+        cancelReview()
+        waitingForFrames = false
         guard phase != .stopped, let controller = sessionController, let writer = aacWriter else { return }
         stopEngineTapOnly()
         deactivateAudioSession()
@@ -313,15 +404,14 @@ public final class IOSAudioCaptureController: ObservableObject {
             do {
                 try workspace.enqueueCompletedCapture(
                     aacData: aacData,
-                    createdAtMs: sessionStartedWallMs,
+                    createdAtMs: controller.sessionStartedAtMs,
                     mode: controller.mode,
                     processPolicy: controller.processPolicy,
                     bufferPolicy: controller.bufferPolicy,
                     coverage: stopped.coverage,
-                    shouldProcessImmediately: stopped.shouldProcessImmediately
+                    shouldProcessImmediately: stopped.shouldProcessImmediately,
+                    route: sessionRoute
                 )
-                let usesCloudAsr = !workspace.providerSettings.offlineOnly && workspace.providerSettings.provider(for: .speechAsr) == .cloud
-                bgCoordinator.scheduleIfPending(hasPendingWork: !stopped.shouldProcessImmediately, usesOptedInCloudAsr: usesCloudAsr)
             } catch {
                 workspace.statusBanner = error.localizedDescription
             }
@@ -405,31 +495,30 @@ public final class IOSAudioCaptureController: ObservableObject {
         inputNode.removeTap(onBus: 0)
 
         let ws = self.workspace
-        let bg = self.bgCoordinator
         let mode = controller.mode
         let procPolicy = controller.processPolicy
         let bufPolicy = controller.bufferPolicy
+        let route = sessionRoute
+        // Identify the first real buffer of this Start/Resume, not merely an active AVAudioEngine.
+        let first = FirstFrame()
 
-        inputNode.installTap(onBus: 0, bufferSize: 4096, format: hwFormat) { buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 4096, format: hwFormat) { @Sendable [weak self] buffer, _ in
             let mono = writer.extract16kMonoSamples(from: buffer)
             guard !mono.isEmpty else { return }
+            if first.take() {
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionController === controller, self.phase == .active else { return }
+                    self.waitingForFrames = false
+                }
+            }
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             let speech = mono.withUnsafeBufferPointer { SpeechEnergyDetector.containsSpeech(samples: $0) }
 
             let prevStartWallMs = controller.sessionStartedAtMs
             let step = controller.ingestAudioWindow(samplesCount: mono.count, containsSpeech: speech, nowMs: nowMs)
-            if step.didSplitEpisode {
+            if let epCov = step.completedCoverage {
                 let completedData = writer.flushAndReset()
                 if !completedData.isEmpty {
-                    let epCov = Coverage(
-                        phase: .stopped,
-                        sample: Int64(completedData.count * 4),
-                        lastAt: nowMs,
-                        speechSamples: Int64(completedData.count * 4),
-                        mode: .companion,
-                        processPolicy: procPolicy,
-                        bufferPolicy: bufPolicy
-                    )
                     Task { @MainActor in
                         try? ws?.enqueueCompletedCapture(
                             aacData: completedData,
@@ -438,10 +527,9 @@ public final class IOSAudioCaptureController: ObservableObject {
                             processPolicy: procPolicy,
                             bufferPolicy: bufPolicy,
                             coverage: epCov,
-                            shouldProcessImmediately: false
+                            shouldProcessImmediately: false,
+                            route: route
                         )
-                        let usesCloud = !(ws?.providerSettings.offlineOnly ?? true) && ws?.providerSettings.provider(for: .speechAsr) == .cloud
-                        bg.scheduleIfPending(hasPendingWork: true, usesOptedInCloudAsr: usesCloud)
                     }
                 }
             }
@@ -457,6 +545,19 @@ public final class IOSAudioCaptureController: ObservableObject {
         engine.inputNode.removeTap(onBus: 0)
         if engine.isRunning {
             engine.stop()
+        }
+
+    }
+
+    private final class FirstFrame: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen = false
+        func take() -> Bool {
+            lock.withLock {
+                if seen { return false }
+                seen = true
+                return true
+            }
         }
     }
 

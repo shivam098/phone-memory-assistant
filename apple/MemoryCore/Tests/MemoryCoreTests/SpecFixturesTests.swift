@@ -311,7 +311,7 @@ final class SpecFixturesTests: XCTestCase {
         XCTAssertEqual(covBefore.transcribedSpeechMs, covAfter.transcribedSpeechMs)
     }
 
-    func testEpisodesCardsQaCorrectionAndForgetConformance() throws {
+    @MainActor func testEpisodesCardsQaCorrectionAndForgetConformance() async throws {
         let root = try readFixture("episodes_cards_and_qa.json")
         let (evalNowMs, evalZone, acceptance) = try loadAcceptanceSources()
 
@@ -351,13 +351,14 @@ final class SpecFixturesTests: XCTestCase {
         let qaArr = root["qaConformanceChecks"] as! [[String: Any]]
         for qc in qaArr {
             let spec = TimeWindowSpec(kind: TimeWindowKind(rawValue: qc["window"] as! String)!, timeZone: evalZone)
-            let ans = try XCTUnwrap(coordinator.ask(
+            let result = await coordinator.ask(
                 question: qc["question"] as! String,
                 windowSpec: spec,
                 sources: liveSources,
                 pendingItems: [],
                 nowMs: evalNowMs
-            ).valueOrNil)
+            )
+            let ans = try XCTUnwrap(result.valueOrNil)
             XCTAssertEqual(EgressBadges.offline, ans.egressBadge)
 
             if (qc["expectedAbstain"] as? Bool) == true {
@@ -388,13 +389,14 @@ final class SpecFixturesTests: XCTestCase {
         let oldCards = coordinator.ensureEpisodeCards(source: fieldKit, timeZone: evalZone)
         XCTAssertEqual(1, oldCards.count)
 
-        let oldAnswer = try XCTUnwrap(coordinator.ask(
+        let oldResult = await coordinator.ask(
             question: "Spare cable कहाँ है?",
             windowSpec: TimeWindowSpec(kind: .last7Days, timeZone: evalZone),
             sources: liveSources,
             pendingItems: [],
             nowMs: evalNowMs
-        ).valueOrNil)
+        )
+        let oldAnswer = try XCTUnwrap(oldResult.valueOrNil)
         let oldSpan = try XCTUnwrap(oldAnswer.claims.first?.citations.first?.span)
         XCTAssertEqual(1, oldSpan.revision)
 
@@ -416,13 +418,14 @@ final class SpecFixturesTests: XCTestCase {
         liveSources.append(correctedFieldKit)
         try index.syncSource(correctedFieldKit)
 
-        let newAnswer = try XCTUnwrap(coordinator.ask(
+        let newResult = await coordinator.ask(
             question: "Spare cable कहाँ है?",
             windowSpec: TimeWindowSpec(kind: .last7Days, timeZone: evalZone),
             sources: liveSources,
             pendingItems: [],
             nowMs: evalNowMs
-        ).valueOrNil)
+        )
+        let newAnswer = try XCTUnwrap(newResult.valueOrNil)
         XCTAssertFalse(newAnswer.abstained)
         XCTAssertEqual(.userCorrection, newAnswer.claims.first?.kind)
         XCTAssertTrue(newAnswer.claims.first?.text.contains("drawer three") == true)
@@ -454,7 +457,7 @@ final class SpecFixturesTests: XCTestCase {
         XCTAssertNoThrow(try markerStore.checkCanImport(sampleBytes, allowForgottenReimport: true))
     }
 
-    func testProviderPayloadMinimizationOfflineOnlyZeroFallbackAndTwoClassVault() throws {
+    @MainActor func testProviderPayloadMinimizationOfflineOnlyZeroFallbackAndTwoClassVault() async throws {
         let rulesRoot = try readFixture("provider_payload_and_egress.json")
         let (evalNowMs, evalZone, acceptance) = try loadAcceptanceSources()
         let fieldKit = try XCTUnwrap(acceptance["field_kit"])
@@ -516,7 +519,7 @@ final class SpecFixturesTests: XCTestCase {
         let cloud = CloudMemoryProvider(credentials: creds, transport: FailingTransport()) { flagBox.offlineOnly }
         let coordinator = RecallCoordinator(index: index, localProvider: LocalMemoryProvider(), cloudProvider: cloud, settings: settings)
 
-        let blockedOutcome = coordinator.ask(
+        let blockedOutcome = await coordinator.ask(
             question: "Demo कब है?",
             windowSpec: TimeWindowSpec(kind: .last7Days, timeZone: evalZone),
             sources: [fieldKit, demoWeek],
@@ -528,7 +531,7 @@ final class SpecFixturesTests: XCTestCase {
         flagBox.offlineOnly = false
         settings.offlineOnly = false
         coordinator.updateSettings(settings)
-        let failedCloudOutcome = coordinator.ask(
+        let failedCloudOutcome = await coordinator.ask(
             question: "Demo कब है?",
             windowSpec: TimeWindowSpec(kind: .last7Days, timeZone: evalZone),
             sources: [fieldKit, demoWeek],
@@ -539,7 +542,7 @@ final class SpecFixturesTests: XCTestCase {
         XCTAssertEqual(true, failedCloudOutcome.errorOrNil?.canOfferExplicitLocalAction)
 
         // Explicit user one-shot local override succeeds cleanly
-        let explicitLocal = coordinator.ask(
+        let explicitLocal = await coordinator.ask(
             question: "Demo कब है?",
             windowSpec: TimeWindowSpec(kind: .last7Days, timeZone: evalZone),
             sources: [fieldKit, demoWeek],
@@ -590,6 +593,7 @@ final class SpecFixturesTests: XCTestCase {
         XCTAssertFalse(ep1.didSplitEpisode)
         let ep2 = comp.ingestAudioWindow(samplesCount: 16_000, containsSpeech: true, nowMs: 320_000)
         XCTAssertTrue(ep2.didSplitEpisode)
+        XCTAssertEqual(ep2.completedCoverage?.speechSamples, 16_000)
         XCTAssertNotEqual(ep1.episodeId, ep2.episodeId)
 
         comp.interruptOrPause(reason: .call, nowMs: 325_000)
@@ -612,6 +616,7 @@ final class SpecFixturesTests: XCTestCase {
     }
 
     private struct StubTranscriber: OnDeviceSpeechTranscriber {
+        var isReady: Bool { true }
         var producerId: String { "StubLocalASR/1.0" }
         func transcribe(aacData: Data, durationMs: Int64) async throws -> [Segment] {
             [Segment(order: 1, text: "Spare cable नीले डिब्बे में रखा है और कल मैं रिपोर्ट भेजूँगा।",
@@ -743,7 +748,7 @@ final class SpecFixturesTests: XCTestCase {
             XCTAssertFalse(raw.contains("Spare cable"), "Plaintext transcript leaked into \(f.lastPathComponent)")
         }
 
-        ws.askQuestion("Spare cable कहाँ है?", windowKind: .last7Days)
+        await ws.askQuestion("Spare cable कहाँ है?", windowKind: .last7Days)
         let answer = try XCTUnwrap(ws.lastAnswer)
         XCTAssertFalse(answer.abstained)
 

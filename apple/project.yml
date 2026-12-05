@@ -64,8 +64,8 @@ targets:
           - CFBundleURLName: dev.phonememory.ios
             CFBundleURLSchemes:
               - phonememory
-        NSMicrophoneUsageDescription: Phone Memory uses the microphone only after you start a capture or a recording, in the app or from a control, a widget, Siri or the Action button. Spoken thoughts are transcribed on this iPhone; recordings are too, unless you turn on a cloud provider.
-        NSSpeechRecognitionUsageDescription: Apple speech recognition transcribes spoken thoughts and recordings on this iPhone. If you choose cloud transcription for the recorder, recording audio goes to the provider you configure instead.
+        NSMicrophoneUsageDescription: Speak uses the microphone for a thought you start in the app or from a control, widget, Siri or the Action button. Recorder can continue through screen lock after you confirm everyone agrees. Microphone permission alone never starts a recording.
+        NSSpeechRecognitionUsageDescription: Apple speech recognition transcribes spoken thoughts and recordings on this iPhone. Recorder sends audio to your configured provider only if you separately authorize its mode or that recording.
         NSSupportsLiveActivities: true
         UIBackgroundModes:
           - audio

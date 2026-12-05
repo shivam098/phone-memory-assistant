@@ -47,6 +47,7 @@ public enum ProviderErrorCode: String, Codable, Sendable {
     case insecureEndpoint = "INSECURE_ENDPOINT"
     case networkOrHttpError = "NETWORK_OR_HTTP_ERROR"
     case invalidProviderOutput = "INVALID_PROVIDER_OUTPUT"
+    case consentRequired = "CONSENT_REQUIRED"
 }
 
 public struct ProviderFailure: Error, Equatable, Sendable {
@@ -94,6 +95,24 @@ public struct CloudEndpointConfig: Codable, Equatable, Sendable {
         }
         return "\(host) (\(modelId))"
     }
+
+    var requestURL: URL? {
+        guard let url = URL(string: endpointUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil, url.fragment == nil else { return nil }
+        return url
+    }
+}
+
+/// Frozen at Start (including split episodes), or explicitly chosen for one queued item.
+/// A generation prevents disable/re-enable at the same endpoint from reviving old grants.
+public enum AudioProcessingRoute: Codable, Equatable, Sendable {
+    case local, held, mode(UUID), recording(id: UUID, generation: UUID, approval: UUID)
+
+    var recordingID: UUID? {
+        if case .recording(let id, _, _) = self { return id }
+        return nil
+    }
 }
 
 public struct ProviderSettings: Codable, Equatable, Sendable {
@@ -101,6 +120,22 @@ public struct ProviderSettings: Codable, Equatable, Sendable {
     public var selections: [CapabilityKind: ProviderKind]
     public var cloudConfigs: [CapabilityKind: CloudEndpointConfig]
     public var allowLockedCloudAsr: Bool
+    var consentVersion: Int? = 1
+    var modeGrants: [CaptureMode: UUID]?
+    var recordingGeneration: UUID?
+
+    public func captureRoute(for mode: CaptureMode) -> AudioProcessingRoute {
+        modeGrants?[mode].map(AudioProcessingRoute.mode) ?? .local
+    }
+
+    func permits(_ route: AudioProcessingRoute, mode: CaptureMode, recordingID: UUID?) -> Bool {
+        guard !offlineOnly else { return false }
+        switch route {
+        case .mode(let token): return modeGrants?[mode] == token
+        case let .recording(id, generation, _): return id == recordingID && recordingGeneration == generation
+        case .local, .held: return false
+        }
+    }
 
     public init(
         offlineOnly: Bool = true,
@@ -647,14 +682,20 @@ public final class LocalMemoryProvider: @unchecked Sendable {
 }
 
 public protocol CloudTransport: Sendable {
-    func postJson(url: URL, apiKey: String, jsonBody: String) throws -> String
-    func postAudio(url: URL, apiKey: String, metadataJson: String, audioBytes: Data, mimeType: String) throws -> String
-    func cancelInFlight()
+    @MainActor func postJson(url: URL, apiKey: String, jsonBody: String) async throws -> String
+    @MainActor func postAudio(url: URL, apiKey: String, metadataJson: String, audioBytes: Data, mimeType: String) async throws -> String
+    @MainActor func cancelInFlight()
 }
 
-public final class URLSessionCloudTransport: CloudTransport, @unchecked Sendable {
-    private let lock = NSLock()
-    private var activeTask: URLSessionTask?
+private final class RefuseProviderRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+public final class URLSessionCloudTransport: CloudTransport, Sendable {
+    @MainActor private var requests: [UUID: Task<(Data, URLResponse), Error>] = [:]
     private let session: URLSession
 
     public init() {
@@ -663,66 +704,47 @@ public final class URLSessionCloudTransport: CloudTransport, @unchecked Sendable
         config.timeoutIntervalForRequest = 30
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.session = URLSession(configuration: config)
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        self.session = URLSession(configuration: config, delegate: RefuseProviderRedirects(), delegateQueue: nil)
     }
 
     public func cancelInFlight() {
-        lock.lock()
-        let task = activeTask
-        activeTask = nil
-        lock.unlock()
-        task?.cancel()
+        for request in requests.values { request.cancel() }
     }
 
-    public func postJson(url: URL, apiKey: String, jsonBody: String) throws -> String {
+    public func postJson(url: URL, apiKey: String, jsonBody: String) async throws -> String {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data(jsonBody.utf8)
-        return try executeSync(req)
+        return try await execute(req)
     }
 
-    public func postAudio(url: URL, apiKey: String, metadataJson: String, audioBytes: Data, mimeType: String) throws -> String {
+    public func postAudio(url: URL, apiKey: String, metadataJson: String, audioBytes: Data, mimeType: String) async throws -> String {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         req.setValue(mimeType, forHTTPHeaderField: "Content-Type")
         req.setValue(metadataJson, forHTTPHeaderField: "X-Memory-Asr-Metadata")
         req.httpBody = audioBytes
-        return try executeSync(req)
+        return try await execute(req)
     }
 
-    private func executeSync(_ request: URLRequest) throws -> String {
-        final class Box: @unchecked Sendable {
-            var data: Data?
-            var response: URLResponse?
-            var error: Error?
+    @MainActor private func execute(_ request: URLRequest) async throws -> String {
+        try Task.checkCancellation()
+        let id = UUID()
+        let task = Task {
+            try Task.checkCancellation()
+            return try await session.data(for: request)
         }
-        let box = Box()
-        let sem = DispatchSemaphore(value: 0)
-        let task = session.dataTask(with: request) { d, r, e in
-            box.data = d
-            box.response = r
-            box.error = e
-            sem.signal()
-        }
-        lock.lock()
-        activeTask = task
-        lock.unlock()
-        task.resume()
-        sem.wait()
-        lock.lock()
-        if activeTask === task { activeTask = nil }
-        lock.unlock()
-
-        if let err = box.error {
-            throw err
-        }
-        guard let http = box.response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
-        guard (200...299).contains(http.statusCode), let data = box.data else {
+        requests[id] = task
+        defer { requests[id] = nil }
+        let (data, response) = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: { task.cancel() }
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
         return String(data: data, encoding: .utf8) ?? ""
@@ -745,7 +767,7 @@ public final class CloudMemoryProvider: @unchecked Sendable {
         self.isOfflineOnly = isOfflineOnly
     }
 
-    public func cancelAllInFlight() {
+    @MainActor public func cancelAllInFlight() {
         transport.cancelInFlight()
     }
 
@@ -769,9 +791,7 @@ public final class CloudMemoryProvider: @unchecked Sendable {
                 canOfferExplicitLocalAction: canOfferLocal
             ))
         }
-        guard let url = URL(string: config.endpointUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme?.lowercased() == "https",
-              let host = url.host, !host.isEmpty else {
+        guard let url = config.requestURL else {
             return .failure(ProviderFailure(
                 code: .insecureEndpoint,
                 message: "Cloud provider endpoints must use HTTPS.",
@@ -799,7 +819,7 @@ public final class CloudMemoryProvider: @unchecked Sendable {
         return .success((url, key))
     }
 
-    public func answerQuestion(
+    @MainActor public func answerQuestion(
         question: String,
         route: QueryRoute,
         window: ResolvedTimeWindow,
@@ -808,8 +828,9 @@ public final class CloudMemoryProvider: @unchecked Sendable {
         sourcesById: [UUID: Source],
         config: CloudEndpointConfig?,
         deviceUnlocked: Bool,
-        nowMs: Int64
-    ) -> ProviderOutcome<TimeWindowAnswer> {
+        nowMs: Int64,
+        onEgress: (String) -> Void
+    ) async -> ProviderOutcome<TimeWindowAnswer> {
         switch validateConfigAndKey(config: config, credentialClass: .vaultCloud, deviceUnlocked: deviceUnlocked, canOfferLocal: true) {
         case .failure(let err):
             return .failure(err)
@@ -840,7 +861,8 @@ public final class CloudMemoryProvider: @unchecked Sendable {
 
             let rawResponse: String
             do {
-                rawResponse = try transport.postJson(url: url, apiKey: apiKey, jsonBody: payload.jsonBody)
+                onEgress(badge)
+                rawResponse = try await transport.postJson(url: url, apiKey: apiKey, jsonBody: payload.jsonBody)
             } catch {
                 return .failure(ProviderFailure(
                     code: .networkOrHttpError,
@@ -940,7 +962,15 @@ public final class CloudMemoryProvider: @unchecked Sendable {
         }
     }
 
-    public func transcribeAudio(
+    func audioSetupFailure(config: CloudEndpointConfig?, deviceUnlocked: Bool, allowLockedCloudAsr: Bool) -> ProviderFailure? {
+        let tier: CredentialClass = deviceUnlocked || !allowLockedCloudAsr ? .vaultCloud : .pendingCloudAsr
+        if case .failure(let failure) = validateConfigAndKey(config: config, credentialClass: tier, deviceUnlocked: deviceUnlocked, canOfferLocal: true) {
+            return failure
+        }
+        return nil
+    }
+
+    @MainActor func transcribeAudio(
         audioBytes: Data,
         codec: String,
         sampleRate: Int,
@@ -948,7 +978,7 @@ public final class CloudMemoryProvider: @unchecked Sendable {
         config: CloudEndpointConfig?,
         deviceUnlocked: Bool,
         allowLockedCloudAsr: Bool
-    ) -> ProviderOutcome<[Segment]> {
+    ) async -> ProviderOutcome<[Segment]> {
         let credClass: CredentialClass = deviceUnlocked ? .vaultCloud : (allowLockedCloudAsr ? .pendingCloudAsr : .vaultCloud)
         switch validateConfigAndKey(config: config, credentialClass: credClass, deviceUnlocked: deviceUnlocked, canOfferLocal: true) {
         case .failure(let err):
@@ -959,7 +989,7 @@ public final class CloudMemoryProvider: @unchecked Sendable {
             let badge = EgressBadges.cloudAudio(durationSeconds: durationSeconds, destination: cfg.destinationLabel)
             let producer = "cloud-asr:\(cfg.modelId)"
             do {
-                let raw = try transport.postAudio(url: url, apiKey: apiKey, metadataJson: meta, audioBytes: audioBytes, mimeType: "audio/\(codec)")
+                let raw = try await transport.postAudio(url: url, apiKey: apiKey, metadataJson: meta, audioBytes: audioBytes, mimeType: "audio/\(codec)")
                 guard let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any],
                       let segArr = obj["segments"] as? [[String: Any]], !segArr.isEmpty else {
                     return .failure(ProviderFailure(code: .invalidProviderOutput, message: "Cloud ASR returned invalid transcript JSON.", canOfferExplicitLocalAction: true))
@@ -1017,11 +1047,12 @@ public final class RecallCoordinator: @unchecked Sendable {
         return settingsState
     }
 
-    public func updateSettings(_ newSettings: ProviderSettings) {
+    @MainActor public func updateSettings(_ newSettings: ProviderSettings) {
         lock.lock()
+        let changed = settingsState != newSettings
         settingsState = newSettings
         lock.unlock()
-        if newSettings.offlineOnly {
+        if changed {
             cloudProvider.cancelAllInFlight()
         }
     }
@@ -1055,7 +1086,7 @@ public final class RecallCoordinator: @unchecked Sendable {
         return result
     }
 
-    public func ask(
+    @MainActor public func ask(
         question: String,
         windowSpec: TimeWindowSpec,
         sources: [Source],
@@ -1063,8 +1094,9 @@ public final class RecallCoordinator: @unchecked Sendable {
         nowMs: Int64,
         deviceUnlocked: Bool = true,
         useEmbeddings: Bool = true,
-        oneShotLocalOverride: Bool = false
-    ) -> ProviderOutcome<TimeWindowAnswer> {
+        oneShotLocalOverride: Bool = false,
+        onEgress: (String) -> Void = { _ in }
+    ) async -> ProviderOutcome<TimeWindowAnswer> {
         let resolvedWindow = windowSpec.resolve(nowMs: nowMs)
         let coverage = CoverageCalculator.compute(window: resolvedWindow, sources: sources, pendingItems: pendingItems)
         let route = QuestionRouter.route(question)
@@ -1109,7 +1141,7 @@ public final class RecallCoordinator: @unchecked Sendable {
                     return (src, seg)
                 }
             }
-            return cloudProvider.answerQuestion(
+            return await cloudProvider.answerQuestion(
                 question: question,
                 route: route,
                 window: resolvedWindow,
@@ -1118,7 +1150,8 @@ public final class RecallCoordinator: @unchecked Sendable {
                 sourcesById: byId,
                 config: currentSettings.cloudConfigs[.questionAnswering],
                 deviceUnlocked: deviceUnlocked,
-                nowMs: nowMs
+                nowMs: nowMs,
+                onEgress: onEgress
             )
         }
     }

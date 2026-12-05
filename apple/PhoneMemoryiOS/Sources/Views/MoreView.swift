@@ -43,10 +43,27 @@ struct MoreView: View {
                     Label("Providers", systemImage: "lock.shield.fill")
                 }
             }
-            Section {
-                Text("Spoken thoughts are transcribed and organized on this iPhone; audio isn't kept. Transcripts are stored encrypted in your Notebook, where you can correct or forget them.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            Section("Privacy") {
+                NavigationLink("Privacy & data use") {
+                    List {
+                        Section("Speak to organize") {
+                            Text("Speech and organization run on this iPhone. Speak does not keep audio. The Notebook stores your transcript encrypted; Organized stores the items filed from it. The Live Activity can show your words and reminder notifications can show their titles on the Lock Screen.")
+                        }
+                        Section("Recorder and imports") {
+                            Text("Record only with everyone’s agreement. Pause when someone joins. Recording can continue through screen lock. Dictaphone keeps playable audio; Companion keeps speech and uses your rolling-buffer setting. Pending audio stays encrypted until processed. Selecting a file imports it; it does not authorize an upload.")
+                            Text("In Notebook, Delete Audio keeps the transcript; Forget removes the saved source and its dependent recall results on this device. These actions cannot delete copies a provider already received.")
+                        }
+                        Section("Optional provider transfers") {
+                            Text("Offline Only is on by default. In Providers you can separately allow transcription of new recordings in a mode, or allow questions and selected Notebook snippets to go to your HTTPS endpoint. In Notebook you can authorize a single pending item, including an import. Your bearer key authenticates requests. Check the recipient’s retention, deletion and billing terms before enabling it.")
+                            Text("Locked cloud transcription requires an additional setting. Turn on Offline Only to cancel provider requests and clear sharing approvals. Apple speech asset downloads are separate and do not send your recordings.")
+                        }
+                        if let policy = Bundle.main.object(forInfoDictionaryKey: "PhoneMemoryPrivacyPolicyURL") as? String,
+                           let url = URL(string: policy), url.scheme == "https", url.host != nil {
+                            Link("Publisher’s privacy policy", destination: url)
+                        }
+                    }
+                    .navigationTitle("Privacy & data use")
+                }
             }
         }
         .scrollContentBackground(.hidden)
@@ -317,12 +334,10 @@ struct RecorderView: View {
 
                         HStack(spacing: 12) {
                             if recorder.phase == .stopped {
-                                Button("Start Recording") {
-                                    Task { await recorder.startCapture() }
-                                }
+                                Button("Review & Start…") { recorder.reviewCapture() }
                                 .buttonStyle(.borderedProminent)
                             } else if recorder.phase == .active {
-                                Label("\(recorder.elapsedSeconds)s", systemImage: "waveform")
+                                Label(recorder.waitingForFrames ? "Starting…" : "\(recorder.elapsedSeconds)s", systemImage: "waveform")
                                     .foregroundStyle(.red)
                                 Button("Pause") { recorder.pauseByUser() }
                                     .buttonStyle(.bordered)
@@ -331,10 +346,15 @@ struct RecorderView: View {
                             } else {
                                 Label("Paused (\(recorder.lastInterruptionReason?.label ?? "Paused"))", systemImage: "pause.circle")
                                     .foregroundStyle(.orange)
-                                Button("Resume") { recorder.resumeByUser() }
+                                Button("Review & Resume…") { recorder.reviewCapture() }
                                     .buttonStyle(.borderedProminent)
                                 Button("Stop") { recorder.stopCapture() }
                                     .buttonStyle(.bordered)
+                            }
+                            if recorder.phase != .active {
+                                Button("Check local Speech Recognition permission") {
+                                    Task { await recorder.requestLocalSpeechSetup() }
+                                }
                             }
                         }
 
@@ -354,7 +374,7 @@ struct RecorderView: View {
 
                 GroupBox("Import Selected Document or Audio") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Imports only user-selected UTF-8 text (≤ 16 KiB) or audio files via the system document picker.")
+                        Text("Select UTF-8 text (≤ 16 KiB) or audio. Imported audio waits in Notebook for a processing choice; selecting a file never permits uploading it.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Button("Import via Document Picker…") {
@@ -365,6 +385,9 @@ struct RecorderView: View {
                 }
             }
             .padding()
+        }
+        .sheet(item: Binding(get: { recorder.review }, set: { if $0 == nil { recorder.cancelReview() } })) { review in
+            RecorderConsentView(recorder: recorder, review: review)
         }
         .fileImporter(
             isPresented: $showFileImporter,
@@ -383,6 +406,47 @@ struct RecorderView: View {
             case .failure(let err):
                 workspace.statusBanner = err.localizedDescription
             }
+        }
+    }
+}
+
+private struct RecorderConsentView: View {
+    @ObservedObject var recorder: IOSAudioCaptureController
+    let review: RecorderReview
+    @State private var participantsAgree = false
+    @State private var shareThisRecording = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(review.mode.label) {
+                    Text("This microphone can record everyone nearby, even when the phone locks. Use Pause or Stop in the app or on the Lock Screen. Pause when someone new joins. If anyone objects, do not record.")
+                    if review.mode == .dictaphone {
+                        Text("Records continuously. Processing: \(review.policy.label). Playable audio is kept encrypted unless you delete it.")
+                    } else {
+                        Text("Keeps speech for transcription on charge. After processing, the rolling audio buffer is \(review.buffer.label); Off means no retained playback.")
+                    }
+                    if review.route != .local, let destination = review.destination {
+                        Text(ProviderDisclosure.audio(destination))
+                    } else if review.canChooseIndividualCloud, let destination = review.destination {
+                        Text("On-device transcription unless you enable this one-recording exception:")
+                        Text(ProviderDisclosure.audio(destination))
+                        Toggle("Allow cloud for this recording and its retries only", isOn: $shareThisRecording)
+                            .onChange(of: shareThisRecording) { _, _ in participantsAgree = false }
+                    } else {
+                        Text("Transcription: on this device. No recording audio is sent to a provider.")
+                    }
+                }
+                Section("Confirm before recording") {
+                    Toggle("I have informed everyone present and they agree to this recording and the processing shown above.", isOn: $participantsAgree)
+                    Button(review.resuming ? "Resume Recording" : "Start Recording") {
+                        Task { await recorder.confirmCapture(review.id, participantsAgree: participantsAgree, shareThisRecording: shareThisRecording) }
+                    }
+                    .disabled(!participantsAgree)
+                    Button("Cancel", role: .cancel) { recorder.cancelReview() }
+                }
+            }
+            .navigationTitle(review.resuming ? "Review before resuming" : "Review recording")
         }
     }
 }

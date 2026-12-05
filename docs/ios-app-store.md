@@ -4,7 +4,7 @@
 root, use an unused output directory outside the checkout:
 
 ```sh
-out=../phone-memory-assistant-store-prep-artifacts/recorder-fixes
+out=../phone-memory-assistant-store-prep-artifacts/scoped-consent
 mkdir -p "$out"
 xcodebuild archive -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemoryiOS \
   -configuration Release -destination 'generic/platform=iOS' \
@@ -35,50 +35,62 @@ xcodebuild archive -project apple/PhoneMemoryApple.xcodeproj -scheme PhoneMemory
   `dev.phonememory.ios.processing.local` and `dev.phonememory.ios.processing.cloud`.
   The speech prompt distinguishes local Apple speech from optional recorder uploads.
 
-### Recorder fixes checked
+### Recorder, provider and privacy behavior
 
-- **First microphone grant:** More → Recorder now stays stopped and asks for a
-  fresh **Start Recording** press. The app-hosted Simulator regression exercises
-  the recorder with a stand-in permission prompt and audio-start callback:
-  neither allowing, denying nor a press during the prompt activates audio; a
-  later authorized press activates it once. It does not test the physical mic.
-- **Unavailable local transcription:** missing authorization/model, decode and
-  recognition failures, and empty final results no longer become transcript text.
-  A `MemoryCore` regression runs the queue with synthetic audio: a locked pass
-  with no recognizer and an unlocked pass with a recognizer error produce no
-  source. The test decodes the recorder's own AAC in memory before delivering
-  the recognition error. The same pending record and audio survive reopening;
-  a successful local retry files its source and drains the queue. No provider
-  setting changes.
+- Start and Resume each require a new participant review. Permission grants
+  and permission/model setup do not start capture. The review explains
+  bystanders, lock, Pause/Stop, mode retention and the selected local or cloud
+  route. Preflight checks the actual local recognizer or the configured HTTPS
+  endpoint and available credential without making a network probe.
+- A mode grant applies only to sessions started under it, including split
+  episodes. Dictaphone can also grant one recording at Start. Imported and
+  legacy unscoped audio stays held; Notebook allows an individual cloud
+  grant, explicit local processing, revocation or discard. Encrypted queue
+  entries retain scope across relaunch, lock and retry. A failed transfer
+  never substitutes a local transcript. Locked cloud work needs a separate
+  opt-in and locked-accessible credential.
+- Provider setup names the actual endpoint, payload, bearer key and
+  recipient retention/charges before opt-in. Audio grants are distinct from
+  Q&A grants (question, selected snippets, relative times, opaque IDs).
+  Cards/digests and Speak run on device in this build. Endpoint changes
+  invalidate affected grants. Offline Only and clearing the key cancel
+  requests and revoke approvals; toggling back does not revive pending sends.
+  Cancellation cannot recall bytes already received. Redirects are refused.
+- More → Privacy & data use explains Speak vs Recorder, Lock Screen and
+  notification exposure, protected storage, retention, Forget and provider
+  transfers. This is factual product help, not a publisher’s privacy policy.
 
-Verification: three focused `MemoryCore` tests (including BYOK/no fallback),
-and six app-hosted recorder/intent tests on an iPhone 18 Pro Simulator, iOS
-27.2, passed. The unsigned device archive above was rebuilt and inspected.
+### Release-check evidence
 
-### Remaining store, privacy and review blockers
+On the isolated `store-prep` checkout based on `d76252a`, using Xcode 27.2:
 
-1. **Privacy policy:** supply a published policy URL in App Store Connect and
-   an easily accessible link inside the app; the latter is absent. Explain
-   local storage, audio retention/Forget, Lock Screen transcript previews and
-   reminder text, optional provider transfers, retention/deletion and contact.
-   The manifest and the text on **More** do not substitute for this.
-2. **Consent:** Speak stays on-device; the rest of the app is not local-only.
-   **More → Providers** defaults to Offline Only but supports user-configured
-   HTTPS endpoints and a BYOK bearer key. Q&A sends the question and selected
-   snippets; cloud transcription sends recording/import audio and format,
-   duration and language metadata. The provider screen does not explain all
-   these payloads before enabling sharing. `drainPendingQueue` in `WorkspaceModel`
-   uses one speech route for both modes and pending imports, not consent tied to
-   the mode or recording. Resolve this before offering cloud processing publicly.
-3. **Recording:** a second Start press is not confirmation from participants.
-   The recorder still lacks separate participant-consent confirmation and does
-   not preflight the selected transcription provider before starting audio.
-   Meet the [capture contract](product-spec.md#capture-lifecycle) or exclude
-   this path from the public release.
-4. **Device and review evidence:** run the signed candidate on a named iPhone/OS.
+| Check | Result | Evidence under `../phone-memory-assistant-store-prep-artifacts/scoped-consent/` |
+|---|---|---|
+| Full MemoryCore suite, including shared fixtures | **108 passed, 0 failed**; synthetic scope, migration, import, lock, revocation and stalled-transport tests | `swift-full.log` |
+| Full app-hosted `PhoneMemoryiOSTests` | **36 passed, 0 failed, 0 skipped** (27 filer, 5 intent, 4 recorder); dedicated iPhone 18 Pro Simulator, iOS 27.2 (24B8117) | `PhoneMemoryiOSTests.xcresult`, `simulator-full.log` |
+| Shared-code compatibility | Unsigned macOS build passed | `mac-full.log` |
+| Release device archive | Unsigned app and actual WidgetKit extension inspected, both arm64 | `PhoneMemory.xcarchive`, `Archive.xcresult`, `archive-inspection.txt` |
+
+These are synthetic tests, not evidence of participant agreement or verified
+hardware behavior. No live provider, microphone, UI screenshot tour, signing,
+account portal or upload was used.
+
+### Remaining publication gates
+
+1. **Owner-approved policy and support:** obtain the publisher’s actual
+   identity, support/privacy contact and working public HTTPS URLs. Publish an
+   approved policy covering storage, recording/retention, deletion, lock-screen
+   visibility, provider payloads, recipient practices and how to make requests.
+   Supply it in App Store Connect and set the app Info.plist property
+   `PhoneMemoryPrivacyPolicyURL` in `apple/project.yml`, regenerate, rebuild,
+   and verify the link in More → Privacy & data use. Without that URL the app
+   shows help, not a placeholder policy or invented contact.
+2. **Device and review evidence:** run the signed candidate on a named iPhone/OS.
    Verify first-use grants, on-device speech/model availability, true lock and
    Data Protection, controls/Live Activity Stop, interrupted recording, charging
-   tasks and Time Sensitive reminder delivery through Focus. Give Review a
+   tasks, playback after locked processing, actual cancellation on the
+   intended BYOK endpoint, and Time Sensitive reminder delivery through Focus.
+   Give Review a
    reproducible offline workflow using synthetic speech (no app account), how
    to exercise the optional routes, and why the background modes and entitlement
    are needed. The [device gates](product-spec.md#locked-capture) remain open.
@@ -89,8 +101,9 @@ and six app-hosted recorder/intent tests on an iPhone 18 Pro Simulator, iOS
   `group.dev.phonememory.ios`. Provision the group on **both** IDs and Time
   Sensitive notifications on **the app only**. Then distribution-sign and
   validate both bundles; an unsigned archive cannot verify entitlements.
-- Choose whether to ship BYOK or an offline-only edition. For what actually
-  ships, determine who receives or retains data and for how long, purposes,
+- This candidate **includes optional BYOK**. For this full product determine
+  who receives or retains audio, embedded file metadata, user content and
+  queries and for how long, purposes,
   linkage and tracking, including provider practices. Complete App Privacy
   accordingly; neither an offline default nor a user-supplied key establishes
   “Data Not Collected.”

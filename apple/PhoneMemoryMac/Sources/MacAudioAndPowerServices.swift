@@ -84,7 +84,6 @@ public final class MacAudioCaptureController: ObservableObject {
     private var sessionController: CaptureSessionController?
     private var aacWriter: InMemoryAacCaptureWriter?
     private var timer: Timer?
-    private var sessionStartedWallMs: Int64 = 0
     private weak var workspace: MemoryWorkspaceModel?
 
     public init(workspace: MemoryWorkspaceModel?) {
@@ -151,6 +150,7 @@ public final class MacAudioCaptureController: ObservableObject {
         }
 
         do {
+            sessionRoute = workspace.providerSettings.captureRoute(for: workspace.captureMode)
             let writer = try InMemoryAacCaptureWriter()
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             let controller = CaptureSessionController(
@@ -162,7 +162,6 @@ public final class MacAudioCaptureController: ObservableObject {
             controller.start(nowMs: nowMs)
             self.aacWriter = writer
             self.sessionController = controller
-            self.sessionStartedWallMs = nowMs
             self.liveBookmarks = []
             self.lastInterruptionReason = nil
 
@@ -224,12 +223,13 @@ public final class MacAudioCaptureController: ObservableObject {
             do {
                 try workspace.enqueueCompletedCapture(
                     aacData: aacData,
-                    createdAtMs: sessionStartedWallMs,
+                    createdAtMs: controller.sessionStartedAtMs,
                     mode: controller.mode,
                     processPolicy: controller.processPolicy,
                     bufferPolicy: controller.bufferPolicy,
                     coverage: stopped.coverage,
-                    shouldProcessImmediately: stopped.shouldProcessImmediately
+                    shouldProcessImmediately: stopped.shouldProcessImmediately,
+                    route: sessionRoute
                 )
             } catch {
                 workspace.statusBanner = error.localizedDescription
@@ -243,6 +243,8 @@ public final class MacAudioCaptureController: ObservableObject {
         aacWriter = nil
     }
 
+    private var sessionRoute: AudioProcessingRoute = .local
+
     private func installTapAndStartEngine(controller: CaptureSessionController, writer: InMemoryAacCaptureWriter) throws {
         let inputNode = engine.inputNode
         let hwFormat = inputNode.outputFormat(forBus: 0)
@@ -255,6 +257,7 @@ public final class MacAudioCaptureController: ObservableObject {
         let mode = controller.mode
         let procPolicy = controller.processPolicy
         let bufPolicy = controller.bufferPolicy
+        let route = sessionRoute
 
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: hwFormat) { buffer, _ in
             let mono = writer.extract16kMonoSamples(from: buffer)
@@ -264,19 +267,10 @@ public final class MacAudioCaptureController: ObservableObject {
 
             let prevStartWallMs = controller.sessionStartedAtMs
             let step = controller.ingestAudioWindow(samplesCount: mono.count, containsSpeech: speech, nowMs: nowMs)
-            if step.didSplitEpisode {
+            if let epCov = step.completedCoverage {
                 // Flush completed Companion episode before writing new speech!
                 let completedData = writer.flushAndReset()
                 if !completedData.isEmpty {
-                    let epCov = Coverage(
-                        phase: .stopped,
-                        sample: Int64(completedData.count * 4),
-                        lastAt: nowMs,
-                        speechSamples: Int64(completedData.count * 4),
-                        mode: .companion,
-                        processPolicy: procPolicy,
-                        bufferPolicy: bufPolicy
-                    )
                     Task { @MainActor in
                         try? ws?.enqueueCompletedCapture(
                             aacData: completedData,
@@ -285,7 +279,8 @@ public final class MacAudioCaptureController: ObservableObject {
                             processPolicy: procPolicy,
                             bufferPolicy: bufPolicy,
                             coverage: epCov,
-                            shouldProcessImmediately: false
+                            shouldProcessImmediately: false,
+                            route: route
                         )
                     }
                 }

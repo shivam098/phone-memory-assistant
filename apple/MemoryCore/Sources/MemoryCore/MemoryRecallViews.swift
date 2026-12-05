@@ -1,11 +1,28 @@
 import SwiftUI
 
+public enum ProviderDisclosure {
+    public static func audio(_ destination: CloudEndpointConfig) -> String {
+        "Sends the audio file (including any metadata embedded in an import), format, sample rate, duration and language hint directly to \(destination.endpointUrl) (\(destination.modelId)) with your bearer key. The provider’s terms govern retention and charges. Revoking stops further sends; it cannot recall data already sent."
+    }
+
+    static func question(_ destination: CloudEndpointConfig) -> String {
+        "Sends your question and selected transcript or note snippets, relative times and request-local IDs to \(destination.endpointUrl) (\(destination.modelId)) with your bearer key. No audio, index, embeddings or entire vault. The provider’s terms govern retention and charges."
+    }
+}
+
 /// Cross-platform Notebook & Source inspector supporting timestamped segment jump, bookmark notes, user correction, and complete Forget.
 public struct NotebookRecallView: View {
     @ObservedObject var workspace: MemoryWorkspaceModel
     @State private var noteDraft: String = ""
     @State private var searchQuery: String = ""
     @State private var editing: NotebookCorrectionDraft?
+    @State private var approval: PendingApproval?
+    @State private var discardID: UUID?
+
+    private struct PendingApproval: Identifiable {
+        var id: UUID
+        var destination: CloudEndpointConfig
+    }
 
     public init(workspace: MemoryWorkspaceModel) {
         self.workspace = workspace
@@ -32,6 +49,25 @@ public struct NotebookRecallView: View {
         .sheet(item: $editing) { draft in
             NotebookCorrectionSheet(draft: draft, workspace: workspace)
         }
+        .alert(item: $approval) { item in
+            Alert(title: Text("Allow cloud for item \(item.id.uuidString.prefix(8)) only?"),
+                  message: Text(ProviderDisclosure.audio(item.destination) + " Includes retries until revoked."),
+                  primaryButton: .default(Text("Allow this item")) { setCloud(item.id, item.destination) },
+                  secondaryButton: .cancel())
+        }
+        .confirmationDialog("Discard this pending audio? This cannot recall data already sent.",
+                            isPresented: Binding(get: { discardID != nil }, set: { if !$0 { discardID = nil } }),
+                            titleVisibility: .visible, presenting: discardID) { id in
+            Button("Discard pending audio", role: .destructive) {
+                do { try workspace.discardPending(id: id) }
+                catch { workspace.statusBanner = error.localizedDescription }
+            }
+        }
+    }
+
+    private func setCloud(_ id: UUID, _ destination: CloudEndpointConfig?) {
+        do { try workspace.setPendingCloud(id: id, destination: destination) }
+        catch { workspace.statusBanner = error.localizedDescription }
     }
 
     private var quickNoteSection: some View {
@@ -66,14 +102,28 @@ public struct NotebookRecallView: View {
             GroupBox("Pending Capture Queue (\(workspace.pendingRecords.count))") {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(workspace.pendingRecords) { rec in
-                        HStack {
-                            Label("\(rec.mode.label) • \(max(rec.durationMs / 1000, 1))s", systemImage: "waveform")
-                            Spacer()
-                            Text(rec.processPolicy.label)
+                        VStack(alignment: .leading) {
+                            Label("\(rec.importedAudio == true ? "Imported audio" : rec.mode.label) • \(max(rec.durationMs / 1000, 1))s · \(rec.id.uuidString.prefix(8))", systemImage: "waveform")
+                            Text(Date(timeIntervalSince1970: Double(rec.createdAtMs) / 1000), format: .dateTime)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                            if workspace.mayUpload(rec), let dest = workspace.providerSettings.cloudConfigs[.speechAsr] {
+                                Text("Cloud · audio · \(dest.destinationLabel)")
+                                Button("Revoke cloud for this item") { setCloud(rec.id, nil) }
+                            } else {
+                                Text(rec.processingRoute == .local ? "Offline" : "Held — choose how to process")
+                                if !workspace.providerSettings.offlineOnly, let dest = workspace.providerSettings.cloudConfigs[.speechAsr] {
+                                    Button("Review cloud sharing for this item…") { approval = PendingApproval(id: rec.id, destination: dest) }
+                                }
+                            }
+                            Button("Process this item on device") {
+                                workspace.startForegroundProcessNow(forceLocalForThisRun: true, only: rec.id)
+                            }
+                            .disabled(workspace.isProcessingNow)
+                            Button("Discard pending audio…", role: .destructive) { discardID = rec.id }
                         }
+                        Divider()
                     }
+                    if let message = workspace.statusBanner { Text(message).font(.caption) }
                     HStack {
                         if workspace.isProcessingNow {
                             ProgressView()
@@ -89,12 +139,6 @@ public struct NotebookRecallView: View {
                                 workspace.startForegroundProcessNow()
                             }
                             .buttonStyle(.borderedProminent)
-                            if let err = workspace.lastProviderError, err.canOfferExplicitLocalAction {
-                                Button("Use local for this run") {
-                                    workspace.startForegroundProcessNow(forceLocalForThisRun: true)
-                                }
-                                .buttonStyle(.bordered)
-                            }
                         }
                     }
                 }
@@ -174,6 +218,7 @@ public struct NotebookRecallView: View {
                 .controlSize(.small)
             }
 
+            if let badge = src.transcriptionBadge { Text(badge).font(.caption.bold()) }
             if !src.sortedBookmarks.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Bookmarks")
@@ -412,10 +457,10 @@ public struct TimeWindowAskView: View {
                             TextField("Ask in English, Hindi, or Hinglish (e.g. 'Demo कब है?')…", text: $question)
                                 .textFieldStyle(.roundedBorder)
                                 .onSubmit {
-                                    workspace.askQuestion(question, windowKind: selectedWindow)
+                                    Task { await workspace.askQuestion(question, windowKind: selectedWindow) }
                                 }
                             Button("Ask") {
-                                workspace.askQuestion(question, windowKind: selectedWindow)
+                                Task { await workspace.askQuestion(question, windowKind: selectedWindow) }
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -423,6 +468,7 @@ public struct TimeWindowAskView: View {
                     }
                 }
 
+                if let egress = workspace.questionEgress { Text(egress).font(.caption.bold()) }
                 if let err = workspace.lastProviderError {
                     GroupBox("Provider Blocked / Failed (Zero Silent Fallback)") {
                         VStack(alignment: .leading, spacing: 8) {
@@ -431,7 +477,7 @@ public struct TimeWindowAskView: View {
                                 .foregroundStyle(.red)
                             if err.canOfferExplicitLocalAction {
                                 Button("Use local for this request") {
-                                    workspace.askQuestion(question, windowKind: selectedWindow, forceLocalThisRequest: true)
+                                    Task { await workspace.askQuestion(question, windowKind: selectedWindow, forceLocalThisRequest: true) }
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
@@ -507,7 +553,7 @@ public struct ProviderSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 GroupBox("Master Network Lock") {
-                    Toggle("Offline Only (Hard-blocks all network egress & cancels in-flight cloud calls)", isOn: Binding(
+                    Toggle("Offline Only — block optional provider requests", isOn: Binding(
                         get: { workspace.providerSettings.offlineOnly },
                         set: { newValue in
                             var copy = workspace.providerSettings
@@ -516,31 +562,39 @@ public struct ProviderSettingsView: View {
                         }
                     ))
                     .font(.headline)
+                    Text("On by default. Turning this on cancels provider requests and clears cloud approvals. Turning it off does not send anything. Apple speech asset downloads are separate.")
+                        .font(.caption)
                 }
 
                 GroupBox("Capability Provider Routing") {
                     VStack(alignment: .leading, spacing: 12) {
-                        ForEach(CapabilityKind.allCases, id: \.self) { cap in
-                            HStack {
-                                Text(cap.label)
-                                Spacer()
-                                Picker(cap.label, selection: Binding(
-                                    get: { workspace.providerSettings.provider(for: cap) },
-                                    set: { kind in
-                                        var copy = workspace.providerSettings
-                                        copy.selections[cap] = kind
-                                        workspace.updateProviderSettings(copy)
-                                    }
-                                )) {
-                                    ForEach(ProviderKind.allCases, id: \.self) { p in
-                                        Text(p.label).tag(p)
-                                    }
-                                }
-                                .labelsHidden()
-                                .frame(maxWidth: 180)
-                                .disabled(workspace.providerSettings.offlineOnly && workspace.providerSettings.provider(for: cap) == .local)
+                        Text("Speak, Episode Cards and Daily Digest run on device in this build. Saving an endpoint or key does not approve any transfer.")
+                        if let dest = workspace.providerSettings.cloudConfigs[.speechAsr] {
+                            Text(ProviderDisclosure.audio(dest))
+                            Text("Approve future recordings separately for each mode, including Companion episodes and retries. This never approves imports or earlier recordings. You can instead approve one queued item in Notebook.")
+                            ForEach(CaptureMode.allCases, id: \.self) { mode in
+                                Toggle("Allow cloud for new \(mode.label) recordings", isOn: Binding(
+                                    get: { workspace.providerSettings.captureRoute(for: mode) != .local },
+                                    set: { allow in
+                                        do { try workspace.setModeCloud(mode, destination: allow ? dest : nil) }
+                                        catch { workspace.statusBanner = error.localizedDescription }
+                                    }))
+                                .disabled(workspace.providerSettings.offlineOnly)
                             }
                         }
+                        if let dest = workspace.providerSettings.cloudConfigs[.questionAnswering] {
+                            Text(ProviderDisclosure.question(dest))
+                            Toggle("Allow cloud for Q&A", isOn: Binding(
+                                get: { workspace.providerSettings.provider(for: .questionAnswering) == .cloud },
+                                set: { allow in
+                                    var copy = workspace.providerSettings
+                                    guard copy.cloudConfigs[.questionAnswering] == dest else { return }
+                                    copy.selections[.questionAnswering] = allow ? .cloud : .local
+                                    workspace.updateProviderSettings(copy)
+                                }))
+                            .disabled(workspace.providerSettings.offlineOnly)
+                        }
+                        if let message = workspace.statusBanner { Text(message).font(.caption) }
                     }
                 }
 
@@ -561,41 +615,48 @@ public struct ProviderSettingsView: View {
                             get: { workspace.providerSettings.allowLockedCloudAsr },
                             set: { val in
                                 var copy = workspace.providerSettings
-                                copy.allowLockedCloudAsr = val
-                                workspace.updateProviderSettings(copy)
+                                do {
+                                    if val {
+                                        guard let key = workspace.credentialStore.getApiKey(credentialKeyId: "default-byok", credentialClass: .vaultCloud, deviceUnlocked: !workspace.isVaultLocked) else {
+                                            throw VaultError.corruptedRecord("Save the BYOK key first.")
+                                        }
+                                        try workspace.credentialStore.putApiKey(credentialKeyId: "default-byok", credentialClass: .pendingCloudAsr, apiKey: key)
+                                    }
+                                    copy.allowLockedCloudAsr = val
+                                    try workspace.persistSettings(copy)
+                                } catch { savedKeyStatus = error.localizedDescription }
                             }
                         ))
+                        .disabled(workspace.providerSettings.offlineOnly || workspace.providerSettings.cloudConfigs[.speechAsr] == nil)
                         SecureField("BYOK Bearer API Key", text: $apiKeyDraft)
                             .textFieldStyle(.roundedBorder)
 
                         HStack {
                             Button("Save Cloud Configuration") {
-                                var copy = workspace.providerSettings
-                                if !qaEndpoint.isEmpty {
-                                    copy.cloudConfigs[.questionAnswering] = CloudEndpointConfig(endpointUrl: qaEndpoint, modelId: qaModel.isEmpty ? "byok-qa" : qaModel, credentialKeyId: "default-byok")
-                                    copy.cloudConfigs[.episodeAndDigest] = CloudEndpointConfig(endpointUrl: qaEndpoint, modelId: qaModel.isEmpty ? "byok-qa" : qaModel, credentialKeyId: "default-byok")
-                                }
-                                if !asrEndpoint.isEmpty {
-                                    copy.cloudConfigs[.speechAsr] = CloudEndpointConfig(endpointUrl: asrEndpoint, modelId: asrModel.isEmpty ? "byok-asr" : asrModel, credentialKeyId: "default-byok")
-                                }
-                                workspace.updateProviderSettings(copy)
-                                if !apiKeyDraft.isEmpty {
-                                    try? workspace.credentialStore.putApiKey(credentialKeyId: "default-byok", credentialClass: .vaultCloud, apiKey: apiKeyDraft)
-                                    if copy.allowLockedCloudAsr {
-                                        try? workspace.credentialStore.putApiKey(credentialKeyId: "default-byok", credentialClass: .pendingCloudAsr, apiKey: apiKeyDraft)
+                                do {
+                                    var copy = workspace.providerSettings
+                                    copy.cloudConfigs[.questionAnswering] = qaEndpoint.isEmpty ? nil : CloudEndpointConfig(
+                                        endpointUrl: qaEndpoint, modelId: qaModel.isEmpty ? "byok-qa" : qaModel, credentialKeyId: "default-byok")
+                                    copy.cloudConfigs[.speechAsr] = asrEndpoint.isEmpty ? nil : CloudEndpointConfig(
+                                        endpointUrl: asrEndpoint, modelId: asrModel.isEmpty ? "byok-asr" : asrModel, credentialKeyId: "default-byok")
+                                    try workspace.persistSettings(copy)
+                                    if !apiKeyDraft.isEmpty {
+                                        try workspace.credentialStore.putApiKey(credentialKeyId: "default-byok", credentialClass: .vaultCloud, apiKey: apiKeyDraft)
+                                        if workspace.providerSettings.allowLockedCloudAsr {
+                                            try workspace.credentialStore.putApiKey(credentialKeyId: "default-byok", credentialClass: .pendingCloudAsr, apiKey: apiKeyDraft)
+                                        }
+                                        apiKeyDraft = ""
+                                        savedKeyStatus = "Saved BYOK key in Data Protection Keychain."
+                                    } else {
+                                        savedKeyStatus = "Updated endpoint configuration."
                                     }
-                                    apiKeyDraft = ""
-                                    savedKeyStatus = "Saved BYOK key in Data Protection Keychain."
-                                } else {
-                                    savedKeyStatus = "Updated endpoint configuration."
-                                }
+                                } catch { savedKeyStatus = error.localizedDescription }
                             }
                             .buttonStyle(.borderedProminent)
 
                             Button("Clear Stored Key", role: .destructive) {
-                                try? workspace.credentialStore.removeApiKey(credentialKeyId: "default-byok", credentialClass: .vaultCloud)
-                                try? workspace.credentialStore.removeApiKey(credentialKeyId: "default-byok", credentialClass: .pendingCloudAsr)
-                                savedKeyStatus = "Removed BYOK key from Keychain."
+                                do { try workspace.clearProviderKey(); savedKeyStatus = "Cleared key and cloud approvals; Offline Only is on." }
+                                catch { savedKeyStatus = error.localizedDescription }
                             }
                         }
                         if !savedKeyStatus.isEmpty {

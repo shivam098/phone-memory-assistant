@@ -23,6 +23,10 @@ public struct PendingAudioRecord: Codable, Equatable, Sendable, Identifiable {
     public var bytesCount: Int64
     public var sha256Hex: String
     public var checkpointedSegmentCount: Int
+    // Missing in legacy manifests. Never infer permission from a mode, the file type or current settings.
+    public var processingRoute: AudioProcessingRoute?
+    public var importedAudio: Bool?
+    public var inputSampleRate: Int?
 
     public init(
         id: UUID = UUID(),
@@ -33,7 +37,7 @@ public struct PendingAudioRecord: Codable, Equatable, Sendable, Identifiable {
         coverage: Coverage,
         bookmarks: [Bookmark],
         encryptedAudioFilename: String,
-        audioCodec: String = "audio/mp4a-latm",
+        audioCodec: String = "audio/aac",
         bitrateBps: Int = 28_000,
         durationMs: Int64,
         samplesCount: Int,
@@ -110,6 +114,12 @@ public final class PendingCaptureStore: @unchecked Sendable {
         return try readManifestLocked()
     }
 
+    func checkWritable() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try writeManifestLocked(readManifestLocked(), keyData: loadOrCreatePendingKeyLocked())
+    }
+
     public func enqueueAudio(
         aacData: Data,
         createdAtMs: Int64,
@@ -119,19 +129,23 @@ public final class PendingCaptureStore: @unchecked Sendable {
         coverage: Coverage,
         bookmarks: [Bookmark],
         durationMs: Int64,
-        samplesCount: Int
+        samplesCount: Int,
+        route: AudioProcessingRoute = .local,
+        importFormat: (mime: String, sampleRate: Int)? = nil
     ) throws -> PendingAudioRecord {
         lock.lock()
         defer { lock.unlock() }
         let keyData = try loadOrCreatePendingKeyLocked()
-        let recordId = UUID()
+        var all = try readManifestLocked()
+        let recordId = route.recordingID ?? UUID()
+        guard !all.contains(where: { $0.id == recordId }) else { throw VaultError.corruptedRecord("Recording already queued.") }
         let audioFile = "pending_\(recordId.uuidString).aac.enc"
         let audioURL = directoryURL.appendingPathComponent(audioFile)
         let sealedAudio = try AesGcmBox.seal(aacData, keyData: keyData)
         try ProtectedFileSystem.writeProtected(sealedAudio, to: audioURL, protection: .classCUntilFirstUserAuth)
 
         let digestHex = ForgetMarkerStore.sha256Hex(aacData)
-        let rec = PendingAudioRecord(
+        var rec = PendingAudioRecord(
             id: recordId,
             createdAtMs: createdAtMs,
             mode: mode,
@@ -145,7 +159,12 @@ public final class PendingCaptureStore: @unchecked Sendable {
             bytesCount: Int64(aacData.count),
             sha256Hex: digestHex
         )
-        var all = try readManifestLocked()
+        rec.processingRoute = route
+        if let importFormat {
+            rec.importedAudio = true
+            rec.audioCodec = importFormat.mime
+            rec.inputSampleRate = importFormat.sampleRate
+        }
         all.append(rec)
         try writeManifestLocked(all, keyData: keyData)
         return rec
@@ -158,6 +177,17 @@ public final class PendingCaptureStore: @unchecked Sendable {
         let url = directoryURL.appendingPathComponent(record.encryptedAudioFilename)
         let sealed = try Data(contentsOf: url)
         return try AesGcmBox.open(sealed, keyData: keyData)
+    }
+
+    func setRoute(_ route: AudioProcessingRoute, id: UUID) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var all = try readManifestLocked()
+        guard let idx = all.firstIndex(where: { $0.id == id }) else {
+            throw VaultError.corruptedRecord("This item is no longer pending.")
+        }
+        all[idx].processingRoute = route
+        try writeManifestLocked(all, keyData: loadOrCreatePendingKeyLocked())
     }
 
     public func updateCheckpoint(id: UUID, checkpointedSegmentCount: Int) throws {
@@ -178,7 +208,8 @@ public final class PendingCaptureStore: @unchecked Sendable {
         var all = try readManifestLocked()
         if let idx = all.firstIndex(where: { $0.id == id }) {
             let rec = all.remove(at: idx)
-            try? fm.removeItem(at: directoryURL.appendingPathComponent(rec.encryptedAudioFilename))
+            let audio = directoryURL.appendingPathComponent(rec.encryptedAudioFilename)
+            if fm.fileExists(atPath: audio.path) { try fm.removeItem(at: audio) }
             try writeManifestLocked(all, keyData: keyData)
         }
     }
@@ -200,6 +231,7 @@ public final class PendingCaptureStore: @unchecked Sendable {
 
 public protocol OnDeviceSpeechTranscriber: Sendable {
     var producerId: String { get }
+    var isReady: Bool { get }
     /// Return recognized words only. Throw if the recording couldn't be transcribed so it stays pending.
     func transcribe(aacData: Data, durationMs: Int64) async throws -> [Segment]
 }
@@ -223,6 +255,7 @@ public protocol LiveOnDeviceSpeechTranscriber: AnyObject, Sendable {
 /// never transmitting audio off-device.
 public final class AppleOnDeviceSpeechTranscriber: OnDeviceSpeechTranscriber {
     public let producerId = "apple-speech-ondevice"
+    public var isReady: Bool { availableRecognition() != nil }
     typealias Recognize = (SFSpeechAudioBufferRecognitionRequest, @escaping (SFSpeechRecognitionResult?, Error?) -> Void) -> Void
     private let availableRecognition: @Sendable () -> Recognize?
 
@@ -420,7 +453,10 @@ public struct PowerThermalEligibility: Equatable, Sendable {
 @MainActor
 public final class MemoryWorkspaceModel: ObservableObject {
     @Published public private(set) var sources: [Source] = []
-    @Published public private(set) var pendingRecords: [PendingAudioRecord] = []
+    @Published public private(set) var pendingRecords: [PendingAudioRecord] = [] {
+        didSet { if oldValue != pendingRecords { onPendingRoutingChange?() } }
+    }
+    public var onPendingRoutingChange: (() -> Void)?
     @Published public private(set) var episodes: [Episode] = []
     @Published public private(set) var episodeCards: [EpisodeCard] = []
     @Published public private(set) var todayDigest: DailyDigest?
@@ -437,7 +473,8 @@ public final class MemoryWorkspaceModel: ObservableObject {
     @Published public var rollingBufferPolicy: RollingBufferPolicy = .hours24
 
     // Provider configuration
-    @Published public var providerSettings: ProviderSettings = ProviderSettings(offlineOnly: true)
+    @Published public private(set) var providerSettings: ProviderSettings = ProviderSettings(offlineOnly: true)
+    @Published public private(set) var questionEgress: String?
 
     public let vault: EncryptedVault
     public let pendingStore: PendingCaptureStore
@@ -448,6 +485,9 @@ public final class MemoryWorkspaceModel: ObservableObject {
     private let coordinator: RecallCoordinator
     private let transcriber: OnDeviceSpeechTranscriber
     private var foregroundProcessTask: Task<Void, Never>?
+    private var foregroundRun: UUID?
+    private var processingIDs = Set<UUID>()
+    private var questionRequest: UUID?
     private var importedPayloadHashesBySource: [UUID: Data] = [:]
 
     private final class OfflineBox: @unchecked Sendable {
@@ -461,7 +501,8 @@ public final class MemoryWorkspaceModel: ObservableObject {
         baseDirectoryURL: URL,
         keyStore: KeyMaterialStore,
         credentialStore: CloudCredentialStore,
-        transcriber: OnDeviceSpeechTranscriber = AppleOnDeviceSpeechTranscriber()
+        transcriber: OnDeviceSpeechTranscriber = AppleOnDeviceSpeechTranscriber(),
+        transport: CloudTransport = URLSessionCloudTransport()
     ) throws {
         let vaultDir = baseDirectoryURL.appendingPathComponent("vault", isDirectory: true)
         let pendingDir = baseDirectoryURL.appendingPathComponent("pending", isDirectory: true)
@@ -495,7 +536,12 @@ public final class MemoryWorkspaceModel: ObservableObject {
         let settingsURL = baseDirectoryURL.appendingPathComponent("provider.settings.json")
         let loadedSettings: ProviderSettings
         if let data = try? Data(contentsOf: settingsURL),
-           let decoded = try? JSONDecoder().decode(ProviderSettings.self, from: data) {
+           var decoded = try? JSONDecoder().decode(ProviderSettings.self, from: data) {
+            if decoded.consentVersion != 1 {
+                // Retain setup, not grants inferred from pre-disclosure global switches.
+                let configs = decoded.cloudConfigs
+                decoded = ProviderSettings(cloudConfigs: configs)
+            }
             loadedSettings = decoded
         } else {
             loadedSettings = ProviderSettings(offlineOnly: true)
@@ -504,7 +550,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
 
         let offlineBox = OfflineBox(value: loadedSettings.offlineOnly)
         self.offlineBox = offlineBox
-        let cloud = CloudMemoryProvider(credentials: credentialStore) { offlineBox.value }
+        let cloud = CloudMemoryProvider(credentials: credentialStore, transport: transport) { offlineBox.value }
         self.coordinator = RecallCoordinator(
             index: index,
             localProvider: LocalMemoryProvider(),
@@ -536,6 +582,8 @@ public final class MemoryWorkspaceModel: ObservableObject {
 
     public func handleVaultLockTransition(locked: Bool) {
         if locked {
+            invalidateQuestion()
+            if !providerSettings.allowLockedCloudAsr { coordinator.cloudProvider.cancelAllInFlight() }
             audioPlayer.stop()
             vault.lock()
             index.lock()
@@ -634,8 +682,13 @@ public final class MemoryWorkspaceModel: ObservableObject {
 
         try forgetStore.checkCanImport(data, allowForgottenReimport: allowForgottenReimport)
 
-        if ["m4a", "aac", "wav", "mp3", "caf"].contains(ext) {
-            let cov = Coverage(phase: .stopped, sample: Int64(kSampleRate), lastAt: nowMs, speechSamples: Int64(kSampleRate), mode: .dictaphone)
+        if let mime = ["m4a": "audio/mp4", "aac": "audio/aac", "wav": "audio/wav", "mp3": "audio/mpeg", "caf": "audio/x-caf"][ext] {
+            let file = try AVAudioFile(forReading: url)
+            let rate = file.fileFormat.sampleRate
+            guard rate > 0, file.length > 0 else { throw VaultError.corruptedRecord("Unreadable audio format.") }
+            let seconds = Double(file.length) / rate
+            let samples = Int64(seconds * Double(kSampleRate))
+            let cov = Coverage(phase: .stopped, sample: samples, lastAt: nowMs, speechSamples: samples, mode: .dictaphone)
             let rec = try pendingStore.enqueueAudio(
                 aacData: data,
                 createdAtMs: nowMs,
@@ -644,12 +697,14 @@ public final class MemoryWorkspaceModel: ObservableObject {
                 bufferPolicy: .off,
                 coverage: cov,
                 bookmarks: [],
-                durationMs: 1_000,
-                samplesCount: kSampleRate
+                durationMs: max(1, Int64(seconds * 1000)),
+                samplesCount: Int(samples),
+                route: .held,
+                importFormat: (mime, Int(rate))
             )
             importedPayloadHashesBySource[rec.id] = data
             pendingRecords = (try? pendingStore.listRecords()) ?? []
-            startForegroundProcessNow()
+            statusBanner = "Imported audio is encrypted and queued. Choose on-device transcription or authorize this item in Notebook."
             return
         }
 
@@ -680,9 +735,11 @@ public final class MemoryWorkspaceModel: ObservableObject {
         processPolicy: DictaphoneProcessPolicy,
         bufferPolicy: RollingBufferPolicy,
         coverage: Coverage,
-        shouldProcessImmediately: Bool
+        shouldProcessImmediately: Bool,
+        route: AudioProcessingRoute = .local
     ) throws {
-        let durationMs = max(coverage.sample * 1000 / Int64(kSampleRate), 1_000)
+        let keptSamples = mode == .companion ? coverage.speechSamples : coverage.sample
+        let durationMs = max(keptSamples * 1000 / Int64(kSampleRate), 1)
         let sourceId = UUID()
         let finalizedBookmarks = coverage.pendingBookmarks.map { pb in
             Bookmark(
@@ -694,7 +751,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
                 note: pb.note
             )
         }
-        _ = try pendingStore.enqueueAudio(
+        let rec = try pendingStore.enqueueAudio(
             aacData: aacData,
             createdAtMs: createdAtMs,
             mode: mode,
@@ -703,27 +760,31 @@ public final class MemoryWorkspaceModel: ObservableObject {
             coverage: coverage,
             bookmarks: finalizedBookmarks,
             durationMs: durationMs,
-            samplesCount: max(Int(coverage.sample), kSampleRate)
+            samplesCount: Int(keptSamples),
+            route: route
         )
         pendingRecords = (try? pendingStore.listRecords()) ?? []
         if shouldProcessImmediately {
-            startForegroundProcessNow()
+            startForegroundProcessNow(only: rec.id)
         }
     }
 
-    public func startForegroundProcessNow(forceLocalForThisRun: Bool = false) {
+    public func startForegroundProcessNow(forceLocalForThisRun: Bool = false, only id: UUID? = nil) {
         foregroundProcessTask?.cancel()
+        let run = UUID()
+        foregroundRun = run
         isProcessingNow = true
         lastProviderError = nil
         let pending = pendingStore
         let transcriber = self.transcriber
         foregroundProcessTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.isProcessingNow = false }
+            defer { if self.foregroundRun == run { self.isProcessingNow = false } }
             await self.drainPendingQueue(
                 pendingStore: pending,
                 transcriber: transcriber,
                 forceLocalOverride: forceLocalForThisRun,
+                only: id,
                 eligibilityCheck: { true }
             )
         }
@@ -736,12 +797,13 @@ public final class MemoryWorkspaceModel: ObservableObject {
         statusBanner = "Foreground processing cancelled; remaining audio stays queued."
     }
 
-    public func runAutomaticChargingPass(eligibility: @MainActor () -> PowerThermalEligibility) async {
+    public func runAutomaticChargingPass(allowCloud: Bool = true, eligibility: @MainActor () -> PowerThermalEligibility) async {
         guard eligibility().canRunAutomaticInference else { return }
         await drainPendingQueue(
             pendingStore: pendingStore,
             transcriber: transcriber,
             forceLocalOverride: false,
+            allowCloud: allowCloud,
             eligibilityCheck: { eligibility().canRunAutomaticInference }
         )
     }
@@ -750,41 +812,62 @@ public final class MemoryWorkspaceModel: ObservableObject {
         pendingStore: PendingCaptureStore,
         transcriber: OnDeviceSpeechTranscriber,
         forceLocalOverride: Bool,
+        only id: UUID? = nil,
+        allowCloud: Bool = true,
         eligibilityCheck: @MainActor () -> Bool
     ) async {
         let records = (try? pendingStore.listRecords()) ?? []
-        for rec in records {
+        for item in records where id == nil || id == item.id {
             if Task.isCancelled || !eligibilityCheck() {
                 statusBanner = "Processing checkpointed; remaining pending audio preserved."
                 break
             }
+            guard processingIDs.insert(item.id).inserted else { continue }
+            defer { processingIDs.remove(item.id) }
             do {
+                // Re-read after each suspension: a grant may have changed since we listed the queue.
+                guard let rec = try pendingStore.listRecords().first(where: { $0.id == item.id }) else { continue }
+                let route = forceLocalOverride ? .local : rec.processingRoute ?? .held
+                let cloud = route != .local
+                if cloud && !allowCloud { continue }
+                if cloud, let failure = audioRouteFailure(route, mode: rec.mode, id: rec.id) {
+                    lastProviderError = failure
+                    statusBanner = failure.message
+                    continue
+                }
                 let aacData = try pendingStore.decryptPendingAudio(for: rec)
-                let chosenAsr: ProviderKind = forceLocalOverride ? .local : providerSettings.provider(for: .speechAsr)
                 let segs: [Segment]
-                if chosenAsr == .cloud {
-                    let cloudOutcome = coordinator.cloudProvider.transcribeAudio(
+                let transcriptionBadge: String
+                if cloud {
+                    let config = providerSettings.cloudConfigs[.speechAsr]
+                    let duration = max(rec.durationMs / 1000, 1)
+                    statusBanner = EgressBadges.cloudAudio(durationSeconds: duration, destination: config?.destinationLabel ?? "")
+                    let cloudOutcome = await coordinator.cloudProvider.transcribeAudio(
                         audioBytes: aacData,
-                        codec: "mp4a-latm",
-                        sampleRate: kSampleRate,
-                        durationSeconds: max(rec.durationMs / 1000, 1),
-                        config: providerSettings.cloudConfigs[.speechAsr],
+                        codec: String(rec.audioCodec.dropFirst("audio/".count)),
+                        sampleRate: rec.inputSampleRate ?? kSampleRate,
+                        durationSeconds: duration,
+                        config: config,
                         deviceUnlocked: !isVaultLocked,
                         allowLockedCloudAsr: providerSettings.allowLockedCloudAsr
                     )
                     switch cloudOutcome {
                     case .success(let cloudSegs, let badge, _):
                         segs = cloudSegs
-                        statusBanner = badge
+                        transcriptionBadge = badge
                     case .failure(let err):
                         // Zero silent fallback: keep pending audio queued and surface explicit error
                         lastProviderError = err
                         statusBanner = err.message
-                        return
+                        continue
                     }
                 } else {
+                    transcriptionBadge = EgressBadges.offline
                     segs = try await transcriber.transcribe(aacData: aacData, durationMs: rec.durationMs)
                 }
+                guard let current = try pendingStore.listRecords().first(where: { $0.id == rec.id }),
+                      current.processingRoute == rec.processingRoute,
+                      !cloud || audioRouteFailure(route, mode: rec.mode, id: rec.id) == nil else { continue }
                 if Task.isCancelled || !eligibilityCheck() {
                     try? pendingStore.updateCheckpoint(id: rec.id, checkpointedSegmentCount: segs.count)
                     break
@@ -812,10 +895,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
                         bytes: Int64(aacData.count),
                         state: .available
                     )
-                    if !isVaultLocked {
-                        try vault.storeRetainedAudio(sourceId: sourceId, sequence: 1, audioBytes: aacData)
-                        retainedChunks = [chunk]
-                    }
+                    retainedChunks = [chunk]
                 } else if let retentionWindowMs = rec.bufferPolicy.durationMs {
                     let capturedEnd = rec.createdAtMs + rec.durationMs
                     let chunk = RetainedAudioChunk(
@@ -831,15 +911,12 @@ public final class MemoryWorkspaceModel: ObservableObject {
                         bytes: Int64(aacData.count),
                         state: .available
                     )
-                    if !isVaultLocked {
-                        try vault.storeRetainedAudio(sourceId: sourceId, sequence: 1, audioBytes: aacData)
-                        retainedChunks = [chunk]
-                    }
+                    retainedChunks = [chunk]
                 }
 
                 var cov = rec.coverage
                 cov.pendingBookmarks = []
-                let builtSource = Source(
+                var builtSource = Source(
                     id: sourceId,
                     createdAt: rec.createdAtMs,
                     origin: origin,
@@ -849,23 +926,27 @@ public final class MemoryWorkspaceModel: ObservableObject {
                     bookmarks: mappedBookmarks,
                     retainedAudio: retainedChunks
                 )
+                builtSource.transcriptionBadge = transcriptionBadge
 
+                let keepPlayback = retainedChunks.first?.availability(at: nowMs) == .available
                 if isVaultLocked {
-                    try vault.stageSourceWhileLocked(builtSource)
+                    try vault.stageSourceWhileLocked(builtSource, playback: keepPlayback ? aacData : nil)
                 } else {
+                    if keepPlayback { try vault.storeRetainedAudio(sourceId: sourceId, sequence: 1, audioBytes: aacData) }
                     try vault.saveSource(builtSource)
                 }
                 try pendingStore.removeRecord(id: rec.id)
-                if chosenAsr == .local { statusBanner = nil }
+                statusBanner = transcriptionBadge
                 refreshAll(nowMs: nowMs)
             } catch {
                 statusBanner = "Pending transcription deferred: \(error.localizedDescription)"
-                break
+                continue
             }
         }
     }
 
     public func correctSegment(sourceId: UUID, segmentId: UUID, newText: String) throws {
+        invalidateQuestion()
         let before = sources.first(where: { $0.id == sourceId })
         let corrected = try vault.correctSegment(sourceId: sourceId, segmentId: segmentId, newText: newText)
         // The saved correction is the transcript from now on, even if reading the vault back fails
@@ -897,6 +978,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
     }
 
     public func forgetSource(id: UUID) throws {
+        invalidateQuestion()
         audioPlayer.stop()
         if let rawImported = importedPayloadHashesBySource.removeValue(forKey: id) {
             try? forgetStore.recordForgottenImport(rawImported)
@@ -915,12 +997,16 @@ public final class MemoryWorkspaceModel: ObservableObject {
         searchHits = (try? index.search(query: query, sourcesById: byId, options: RecallSearchOptions(useEmbeddings: true, limit: 10))) ?? []
     }
 
-    public func askQuestion(_ question: String, windowKind: TimeWindowKind, forceLocalThisRequest: Bool = false) {
+    public func askQuestion(_ question: String, windowKind: TimeWindowKind, forceLocalThisRequest: Bool = false) async {
+        guard !isVaultLocked else { return }
+        let request = UUID()
+        questionRequest = request
+        questionEgress = nil
         lastProviderError = nil
         let pendingItems = pendingRecords.map { $0.asPendingAudioItem() }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let spec = TimeWindowSpec(kind: windowKind, timeZone: .current)
-        let outcome = coordinator.ask(
+        let outcome = await coordinator.ask(
             question: question,
             windowSpec: spec,
             sources: sources,
@@ -928,8 +1014,11 @@ public final class MemoryWorkspaceModel: ObservableObject {
             nowMs: nowMs,
             deviceUnlocked: !isVaultLocked,
             useEmbeddings: true,
-            oneShotLocalOverride: forceLocalThisRequest
+            oneShotLocalOverride: forceLocalThisRequest,
+            onEgress: { self.questionEgress = $0 }
         )
+        guard request == questionRequest, !isVaultLocked else { return }
+        questionEgress = nil
         switch outcome {
         case .success(let ans, _, _):
             lastAnswer = ans
@@ -939,14 +1028,137 @@ public final class MemoryWorkspaceModel: ObservableObject {
         }
     }
 
+    private func invalidateQuestion() {
+        questionRequest = nil
+        questionEgress = nil
+        lastAnswer = nil
+    }
+
+    private func audioRouteFailure(_ route: AudioProcessingRoute, mode: CaptureMode, id: UUID?) -> ProviderFailure? {
+        if route == .local {
+            return transcriber.isReady ? nil : ProviderFailure(code: .localModelUnavailable,
+                message: "On-device speech is unavailable. Allow Speech Recognition and check on-device language support.")
+        }
+        guard providerSettings.permits(route, mode: mode, recordingID: id) else {
+            return ProviderFailure(code: .consentRequired,
+                message: "Audio stays queued. Choose on-device processing or authorize this recording for the configured provider.",
+                canOfferExplicitLocalAction: true)
+        }
+        return coordinator.cloudProvider.audioSetupFailure(config: providerSettings.cloudConfigs[.speechAsr],
+            deviceUnlocked: !isVaultLocked, allowLockedCloudAsr: providerSettings.allowLockedCloudAsr)
+    }
+
+    public func recorderPreflight(mode: CaptureMode, route: AudioProcessingRoute) -> String? {
+        if let failure = audioRouteFailure(route, mode: mode, id: route.recordingID) { return failure.message }
+        do { try pendingStore.checkWritable(); return nil }
+        catch { return "Protected recording storage is not writable. Unlock and check free space." }
+    }
+
+    public func mayUpload(_ rec: PendingAudioRecord) -> Bool {
+        providerSettings.permits(rec.processingRoute ?? .held, mode: rec.mode, recordingID: rec.id)
+    }
+
+    private func checkDestination(_ config: CloudEndpointConfig?) throws {
+        guard !isVaultLocked, let config, config == providerSettings.cloudConfigs[.speechAsr] else {
+            throw VaultError.corruptedRecord("Unlock and review the current speech destination before authorizing.")
+        }
+        if let err = coordinator.cloudProvider.audioSetupFailure(config: config, deviceUnlocked: true, allowLockedCloudAsr: false) {
+            throw VaultError.corruptedRecord(err.message)
+        }
+    }
+
+    public func setModeCloud(_ mode: CaptureMode, destination: CloudEndpointConfig?) throws {
+        var copy = providerSettings
+        var grants = copy.modeGrants ?? [:]
+        if let destination {
+            try checkDestination(destination)
+            grants[mode] = UUID()
+        } else {
+            grants.removeValue(forKey: mode)
+        }
+        copy.modeGrants = grants
+        try persistSettings(copy)
+    }
+
+    public func approveOneRecording(id: UUID, destination: CloudEndpointConfig) throws -> AudioProcessingRoute {
+        try checkDestination(destination)
+        let generation = providerSettings.recordingGeneration ?? UUID()
+        if providerSettings.recordingGeneration == nil {
+            var copy = providerSettings
+            copy.recordingGeneration = generation
+            try persistSettings(copy)
+        }
+        return .recording(id: id, generation: generation, approval: UUID())
+    }
+
+    public func setPendingCloud(id: UUID, destination: CloudEndpointConfig?) throws {
+        guard !isVaultLocked else { throw VaultError.locked }
+        let route = try destination.map { try approveOneRecording(id: id, destination: $0) } ?? .held
+        try pendingStore.setRoute(route, id: id)
+        if processingIDs.contains(id) { coordinator.cloudProvider.cancelAllInFlight() }
+        pendingRecords = try pendingStore.listRecords()
+    }
+
+    public func clearProviderKey() throws {
+        var copy = providerSettings
+        copy.offlineOnly = true
+        try persistSettings(copy)
+        try credentialStore.removeApiKey(credentialKeyId: "default-byok", credentialClass: .vaultCloud)
+        try credentialStore.removeApiKey(credentialKeyId: "default-byok", credentialClass: .pendingCloudAsr)
+    }
+
+    public func discardPending(id: UUID) throws {
+        guard !isVaultLocked else { throw VaultError.locked }
+        if processingIDs.contains(id) { coordinator.cloudProvider.cancelAllInFlight() }
+        try pendingStore.removeRecord(id: id)
+        importedPayloadHashesBySource.removeValue(forKey: id)
+        pendingRecords = try pendingStore.listRecords()
+    }
+
     public func updateProviderSettings(_ updated: ProviderSettings) {
+        var copy = updated
+        copy.modeGrants = providerSettings.modeGrants
+        copy.recordingGeneration = providerSettings.recordingGeneration
+        do { try persistSettings(copy) }
+        catch { statusBanner = error.localizedDescription }
+    }
+
+    func persistSettings(_ requested: ProviderSettings) throws {
+        var updated = requested
+        for (cap, config) in updated.cloudConfigs where config != providerSettings.cloudConfigs[cap] {
+            guard config.requestURL != nil else {
+                throw VaultError.corruptedRecord("Use an HTTPS provider URL without embedded credentials or a fragment.")
+            }
+        }
+        if updated.offlineOnly || updated.cloudConfigs[.speechAsr] != providerSettings.cloudConfigs[.speechAsr] {
+            updated.modeGrants = nil
+            updated.recordingGeneration = nil
+            updated.allowLockedCloudAsr = false
+        }
+        if updated.offlineOnly || updated.cloudConfigs[.questionAnswering] != providerSettings.cloudConfigs[.questionAnswering] {
+            updated.selections[.questionAnswering] = .local
+        }
+        do {
+            try ProtectedFileSystem.writeProtected(JSONEncoder().encode(updated), to: settingsFileURL, protection: .classCUntilFirstUserAuth)
+        } catch {
+            // Don't leave network calls enabled in memory after a failed revocation.
+            applySettings(ProviderSettings())
+            if FileManager.default.fileExists(atPath: settingsFileURL.path) { try FileManager.default.removeItem(at: settingsFileURL) }
+            throw error
+        }
+        let dropLockedKey = !updated.allowLockedCloudAsr && providerSettings.allowLockedCloudAsr
+        applySettings(updated)
+        if dropLockedKey {
+            try credentialStore.removeApiKey(credentialKeyId: "default-byok", credentialClass: .pendingCloudAsr)
+        }
+    }
+
+    private func applySettings(_ updated: ProviderSettings) {
+        if providerSettings != updated { invalidateQuestion() }
         providerSettings = updated
         offlineBox.value = updated.offlineOnly
         coordinator.updateSettings(updated)
-        if let data = try? JSONEncoder().encode(updated) {
-            try? ProtectedFileSystem.writeProtected(data, to: settingsFileURL, protection: .classCUntilFirstUserAuth)
-        }
-        rebuildDerivedLayers(nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        onPendingRoutingChange?()
     }
 
     public func playSourceAudio(source: Source, offsetMs: Int64) {

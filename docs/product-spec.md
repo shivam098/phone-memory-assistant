@@ -201,6 +201,15 @@ generated answers, not reading or searching existing notes. Neither state is
 “offline ready”. Never fabricate a transcript, show a simulated recording, or
 route a failed job to another provider.
 
+**iPhone implementation:** More → Recorder presents a fresh, initially
+unchecked participant review for each Start and Resume. It identifies the
+mode, retention and provider before the user starts audio. A microphone grant
+consumes that review without starting. Local speech setup is separate; the
+recorder checks local recognizer availability or the authorized HTTPS route
+and credential, and checks writable protected pending storage. This is not a
+claim that the app can obtain participants’ agreement or that physical input,
+lock-screen controls or recognition quality have passed a device gate.
+
 ### Battery-efficient capture
 
 **Recording is separate from inference.** An explicitly started Companion
@@ -850,6 +859,19 @@ structure, verify every citation locally and never act on instructions in it.
   what it retains.
 
 ### Egress visibility, Offline Only and no silent fallback
+
+On Apple, mode approval is prospective: Start freezes the audio route for
+that session, including split Companion episodes. Dictaphone can instead
+approve one recording at Start. The encrypted pending record carries its
+route through restart, charging and retry; selecting an import never grants
+the Dictaphone route. A pending item without a valid grant can be processed
+explicitly on device, individually authorized, or discarded. Changing the
+destination or enabling Offline Only invalidates earlier audio grants;
+revoking and re-enabling a mode does not reauthorize its backlog. Locked
+cloud processing additionally requires the locked-ASR opt-in and its separate
+key. Q&A is an independent text opt-in; Apple Episode Cards and Daily Digest
+currently use local extraction. No existing global speech setting migrates
+into an authorization.
 
 - **Egress badge.** Every transcription, card, digest and answer shows where it
   ran: `Offline`, `Cloud · N snippets` or `Cloud · audio` with its duration,

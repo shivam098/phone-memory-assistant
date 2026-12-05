@@ -143,6 +143,16 @@ For the iPhone Release archive, see [App Store packaging](docs/ios-app-store.md)
 what ships in the app and widget, remaining review blockers, and decisions
 that require the publisher. An unsigned archive is not a distributable build.
 
+**Recorder consent (iPhone):** More → Recorder reviews who can be heard,
+lock-screen controls, retention and transcription before each Start or Resume.
+The user must first get everyone’s agreement. Permission and speech setup do
+not start the microphone. More → Providers defaults to Offline Only. Saving a
+key or importing a file does not grant cloud access. Approve a mode for **new**
+recordings, one Dictaphone recording at Start, or one pending item in Notebook.
+Imported and legacy unscoped audio waits for an explicit choice: process on
+device, authorize this item, or discard. Q&A has a separate text-only approval.
+See **More → Privacy & data use** for transfers, retention and lock-screen exposure.
+
 ## Try speak to organize (iPhone)
 
 Say what you're thinking; the iPhone organizes it

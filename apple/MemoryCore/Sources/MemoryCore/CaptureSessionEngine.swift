@@ -54,16 +54,18 @@ public final class CaptureSessionController: @unchecked Sendable {
         samplesCount: Int,
         containsSpeech: Bool,
         nowMs: Int64
-    ) -> (episodeId: UUID, didSplitEpisode: Bool, keepAudioFrame: Bool) {
+    ) -> (episodeId: UUID, didSplitEpisode: Bool, keepAudioFrame: Bool, completedCoverage: Coverage?) {
         lock.lock()
         defer { lock.unlock() }
         guard phase == .active else {
-            return (currentSourceId, false, false)
+            return (currentSourceId, false, false, nil)
         }
 
-        var didSplit = false
+        var completed: Coverage?
         if mode == .companion && containsSpeech {
             if let lastEnd = lastSpeechEndedAtMs, nowMs - lastEnd >= episodeGapMs, speechSamples > 0 {
+                completed = snapshotCoverageLocked(nowMs: nowMs)
+                completed?.phase = .stopped
                 completedEpisodeIds.append(currentSourceId)
                 currentSourceId = UUID()
                 episodeIndex += 1
@@ -73,7 +75,6 @@ public final class CaptureSessionController: @unchecked Sendable {
                 boundaries.removeAll()
                 pendingBookmarks.removeAll()
                 sessionStartedAtMs = nowMs
-                didSplit = true
             }
             lastSpeechEndedAtMs = nowMs
         }
@@ -81,12 +82,12 @@ public final class CaptureSessionController: @unchecked Sendable {
         totalSamples += Int64(samplesCount)
         if mode == .dictaphone {
             speechSamples += Int64(samplesCount)
-            return (currentSourceId, didSplit, true)
+            return (currentSourceId, completed != nil, true, completed)
         } else {
             if containsSpeech {
                 speechSamples += Int64(samplesCount)
             }
-            return (currentSourceId, didSplit, containsSpeech)
+            return (currentSourceId, completed != nil, containsSpeech, completed)
         }
     }
 

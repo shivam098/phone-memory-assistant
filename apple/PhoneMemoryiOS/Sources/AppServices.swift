@@ -82,7 +82,7 @@ final class AppServices: ObservableObject {
         try? ProtectedFileSystem.prepareDirectory(organizerDirectory)
         let store = OrganizerStore(directory: organizerDirectory, keyStore: keyStore)
         let queue = PendingQuickCaptureQueue(directory: organizerDirectory, fallbackDirectory: builtWorkspace?.vault.directory)
-        let recorder = IOSAudioCaptureController(workspace: builtWorkspace, bgCoordinator: bgCoordinator)
+        let recorder = IOSAudioCaptureController(workspace: builtWorkspace)
         let filer = CaptureFiler(
             workspace: builtWorkspace,
             store: store,
@@ -128,6 +128,12 @@ final class AppServices: ObservableObject {
         registeredBackgroundTasks = true
         let workspace = workspace
         bgCoordinator.registerTasks { workspace }
+        if let workspace {
+            workspace.onPendingRoutingChange = { [weak workspace, bgCoordinator] in
+                if let workspace { bgCoordinator.scheduleQueue(workspace) }
+            }
+            bgCoordinator.scheduleQueue(workspace)
+        }
     }
 
     private func wire() {

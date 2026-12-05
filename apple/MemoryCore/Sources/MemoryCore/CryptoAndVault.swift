@@ -284,6 +284,7 @@ public final class EncryptedVault: @unchecked Sendable {
     private struct StagedSource: Codable {
         var source: Source
         var checkpoint: Int64?
+        var playback: Data?
     }
 
     private let lockQueue = NSLock()
@@ -393,7 +394,7 @@ public final class EncryptedVault: @unchecked Sendable {
     /// Seals a Source generated while locked (Class B staging) using only the vault's P-256 public key.
     /// Staging the same source again replaces its earlier sealed copy. A checkpoint (`isCheckpoint`) is a
     /// thought still being spoken: it never replaces a finished copy at the merge.
-    public func stageSourceWhileLocked(_ source: Source, isCheckpoint: Bool = false) throws {
+    public func stageSourceWhileLocked(_ source: Source, isCheckpoint: Bool = false, playback: Data? = nil) throws {
         lockQueue.lock()
         defer { lockQueue.unlock() }
         var sequence: Int64?
@@ -401,7 +402,7 @@ public final class EncryptedVault: @unchecked Sendable {
             lastCheckpointSequence = max(Int64(Date().timeIntervalSince1970 * 1000), lastCheckpointSequence + 1)
             sequence = lastCheckpointSequence
         }
-        let sealed = try sealForUnlock(try JSONEncoder().encode(StagedSource(source: source, checkpoint: sequence)))
+        let sealed = try sealForUnlock(try JSONEncoder().encode(StagedSource(source: source, checkpoint: sequence, playback: playback)))
         try ProtectedFileSystem.writeProtected(sealed, to: stagedFile(for: source), protection: .classBCompleteUnlessOpen)
     }
 
@@ -471,6 +472,10 @@ public final class EncryptedVault: @unchecked Sendable {
             let id = staged.source.id
             guard !forgottenIds.contains(id) else { continue }
             guard let current = sourcesMap[id] else {
+                if let playback = staged.playback, let chunk = staged.source.retainedAudio.first,
+                   chunk.availability(at: Int64(Date().timeIntervalSince1970 * 1000)) == .available {
+                    try writeRetainedAudio(sourceId: id, sequence: chunk.sequence, audioBytes: playback, vaultKey: vaultKey)
+                }
                 sourcesMap[id] = staged.source
                 checkpointCopies[id] = staged.checkpoint
                 changed = true
@@ -738,7 +743,10 @@ public final class EncryptedVault: @unchecked Sendable {
         lockQueue.lock()
         defer { lockQueue.unlock() }
         guard isOpenState else { throw VaultError.locked }
-        let vaultKey = try ensureVaultKeyUnlocked()
+        try writeRetainedAudio(sourceId: sourceId, sequence: sequence, audioBytes: audioBytes, vaultKey: ensureVaultKeyUnlocked())
+    }
+
+    private func writeRetainedAudio(sourceId: UUID, sequence: Int64, audioBytes: Data, vaultKey: Data) throws {
         let srcDir = audioDir.appendingPathComponent(sourceId.uuidString, isDirectory: true)
         try ProtectedFileSystem.prepareDirectory(srcDir)
         let aad = Data("\(sourceId.uuidString):\(sequence)".utf8)
