@@ -335,6 +335,45 @@ evidence; Layers 1 and 2 are derived retrieval aids.
   while audio is kept, plays from the segment's start. A bookmark note can help
   find a passage but is not evidence for a spoken claim.
 
+## Recorder filing and Notebook sections (iPhone)
+
+- **Intentional** shows `QUICK_CAPTURE` (Speak) and `DICTAPHONE`. Speak
+  projects its existing personal items, never a second organizer pass over
+  a live checkpoint or a second set of reminders. **Companion** shows only
+  `LISTENING` episodes. **Other** holds typed notes, imports and reviewed
+  transcripts. Pending audio and search are scoped to that section. Newly
+  processed imported audio carries its import marker through ASR; older
+  saved sources retain their recorded origin (older imports stored only as
+  Dictaphone cannot reliably be distinguished). Ask and Digest remain
+  separate, explicitly whole-notebook recall tools.
+- Recorder Stop and Companion episode splits enqueue audio as before. After
+  successful ASR publication or merge of sealed output on unlock, classify the
+  **existing** source, not a copy. Nothing reads a locked journal or indexes
+  sealed output. Pending/failed ASR is not a transcript. Missing classifications
+  are rediscovered from the unlocked journal on launch, unlock or refresh.
+  Automatic Companion and On Charge filing waits for external power; **Organize
+  now** applies to one transcript. Low battery, Low Power Mode or unsafe
+  temperature defers classification. No launch, charge or unlock starts audio.
+- Use the same on-device organizer preference, rules, model verification and
+  explanation as Speak, reading only the current recording (no personal list
+  names). Show engine, reason and `Offline` for classification separately from
+  the **original transcription egress**. Apple Intelligence only failures
+  remain visible with **Try Apple Intelligence again** and **Organize with
+  rules**; no implicit downgrade. Filing adds no network request or audio
+  transmission, even for an explicitly cloud-transcribed source.
+- To-dos, notes/brainstorm ideas, Later items and reminder **mentions** are
+  read-only annotations in the Class A encrypted source. Each cites one or
+  more original `EvidenceSpan`s (word-sized ASR segments are joined for
+  classification). No inferred owner, personal list mutation, widget count,
+  notification or Live Activity results from a Recorder mention. Use Speak
+  to request a personal action.
+- Publish only against the same live ID and revision. A failed write leaves
+  the transcript eligible for retry; successful retries do not duplicate
+  a filing. Correction clears the old classification in the same journal
+  write and reclassifies the corrected words. Forget removes it with the
+  source. Neither late model work nor a leftover ASR queue entry may restore
+  old words. Deleting audio alone preserves the transcript and classification.
+
 ## Speak to organize
 
 **iOS, in source; validated in the Simulator only.** Whatever the user is

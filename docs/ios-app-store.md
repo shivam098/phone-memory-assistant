@@ -66,6 +66,11 @@ Time Sensitive notifications. An `EXPORT SUCCEEDED` message does not verify them
 - More → Privacy & data use explains Speak vs Recorder, Lock Screen and
   notification exposure, protected storage, retention, Forget and provider
   transfers. This is factual product help, not a publisher’s privacy policy.
+- In Notebook the user can inspect Intentional (Speak/Dictaphone), Companion,
+  or Other sources separately. The Recorder organizer reads only the saved
+  transcript on device and creates read-only cited mentions, never reminders
+  on behalf of recorded participants. Source transcription sharing remains
+  independently opt-in; its egress label is separate from organizing `Offline`.
 
 ### Release-check evidence
 
@@ -81,6 +86,18 @@ On the isolated `store-prep` checkout based on `d76252a`, using Xcode 27.2:
 These are synthetic tests, not evidence of participant agreement or verified
 hardware behavior. No live provider, microphone, UI screenshot tour, signing,
 account portal or upload was used.
+
+**Notebook filing and publisher link (worktree based on `54eebd1`).**
+Xcode 27.2: 109 MemoryCore tests, 42 app-hosted tests and two installed-app
+UI tests passed on their respective host / iPhone 17 Pro Simulator (iOS
+27.2, 24B8117). Automatic selected Apple Intelligence and produced a cited
+classification on that Simulator. Synthetic Recorder ASR exercised On Stop
+and sealed charging/unlock; actual SwiftUI navigation checked section-specific
+items, search, transcript access and separation from personal lists. More
+opened the approved policy in Safari. The resolved unsigned Release-device
+and installed Simulator plists both contained the URL only in the app, not
+the widget. The macOS compatibility build passed. These checks do not verify
+physical audio, hardware Data Protection, distribution signing or submission.
 
 ### Shortcuts and Spotlight on iPhone 17 Pro Simulator
 
@@ -111,14 +128,12 @@ use a physical microphone or test the hardware Action button.
 
 ### Remaining publication gates
 
-1. **Owner-approved policy and support:** obtain the publisher’s actual
-   identity, support/privacy contact and working public HTTPS URLs. Publish an
-   approved policy covering storage, recording/retention, deletion, lock-screen
-   visibility, provider payloads, recipient practices and how to make requests.
-   Supply it in App Store Connect and set the app Info.plist property
-   `PhoneMemoryPrivacyPolicyURL` in `apple/project.yml`, regenerate, rebuild,
-   and verify the link in More → Privacy & data use. Without that URL the app
-   shows help, not a placeholder policy or invented contact.
+1. **Publisher metadata:** the iOS app target's `PhoneMemoryPrivacyPolicyURL`
+   points to the [owner-approved privacy policy](https://shivam098.github.io/phone-memory-assistant/privacy/).
+   More → Privacy & data use opens it via **Publisher’s privacy policy**.
+   The widget does not carry this property. Supply the same URL, a working
+   support URL and the confirmed publisher/contact information in App Store
+   Connect; bundling the URL does not update the listing.
 2. **Device and review evidence:** run the signed candidate on a named iPhone/OS.
    Verify first-use grants, on-device speech/model availability, true lock and
    Data Protection, controls/Live Activity Stop, interrupted recording, charging
@@ -144,7 +159,8 @@ use a physical microphone or test the hardware Action button.
 - Complete the export-compliance determination for HTTPS and Apple's CryptoKit
   AES-GCM/P-256/HKDF vault encryption in the intended territories. No
   `ITSAppUsesNonExemptEncryption` answer has been assumed.
-- Confirm App Store Connect record, SKU, available name, version/build
+- The owner reports an existing private Store record, **Your Personal
+  Companion**; the installed name stays **Phone Memory**. Confirm SKU, version/build
   eligibility, agreements, seller/contact details, price and territories.
   Supply a working support URL, approved policy URL, description, keywords,
   category, age rating/content rights, iPhone screenshots using consented or

@@ -626,6 +626,14 @@ public final class EncryptedVault: @unchecked Sendable {
         return forgottenIds.contains(id)
     }
 
+    /// A crash between publishing a batch transcript and removing the Class C audio entry can
+    /// leave both. Never transcribe/send it again or replace subsequent corrections or Forget.
+    func alreadyHandledRecording(_ id: UUID) -> Bool {
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        return isOpenState && (sourcesMap[id] != nil || forgottenIds.contains(id))
+    }
+
     private func sortedSourcesLocked() -> [Source] {
         sourcesMap.values.sorted { a, b in
             if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
@@ -638,10 +646,38 @@ public final class EncryptedVault: @unchecked Sendable {
         defer { lockQueue.unlock() }
         guard isOpenState else { throw VaultError.locked }
         let vaultKey = try ensureVaultKeyUnlocked()
-        sourcesMap[source.id] = source
-        checkpointCopies.removeValue(forKey: source.id)
-        forgottenIds.remove(source.id)
-        try persistJournalLocked(vaultKey: vaultKey)
+        let previous = sourcesMap.updateValue(source, forKey: source.id)
+        let checkpoint = checkpointCopies.removeValue(forKey: source.id)
+        let forgotten = forgottenIds.remove(source.id)
+        do {
+            try persistJournalLocked(vaultKey: vaultKey)
+        } catch {
+            sourcesMap[source.id] = previous
+            checkpointCopies[source.id] = checkpoint
+            if let forgotten { forgottenIds.insert(forgotten) }
+            throw error
+        }
+    }
+
+    /// Commits only to a still-live Recorder transcript. Do not upsert a stale copy: the user may
+    /// have corrected it, deleted its audio, or forgotten it while the local organizer was running.
+    func fileRecording(_ filing: RecordingFiling, id: UUID, revision: Int64) throws -> Source? {
+        lockQueue.lock()
+        defer { lockQueue.unlock() }
+        guard isOpenState else { throw VaultError.locked }
+        guard let current = sourcesMap[id], current.isRecorderTranscript, current.revision == revision,
+              !forgottenIds.contains(id) else { return nil }
+        let key = try ensureVaultKeyUnlocked()
+        var updated = current
+        updated.recordingFiling = filing
+        sourcesMap[id] = updated
+        do {
+            try persistJournalLocked(vaultKey: key)
+        } catch {
+            sourcesMap[id] = current
+            throw error
+        }
+        return updated
     }
 
     /// Saves the finished transcript of a spoken thought and returns the copy now in the vault. A
@@ -687,6 +723,7 @@ public final class EncryptedVault: @unchecked Sendable {
         seg.provenance = .userCorrected
         src.segments[idx] = seg
         src.revision += 1
+        src.recordingFiling = nil
         let previous = sourcesMap[sourceId]
         sourcesMap[sourceId] = src
         // A corrected checkpoint stays a checkpoint: the finished transcript still follows it and keeps

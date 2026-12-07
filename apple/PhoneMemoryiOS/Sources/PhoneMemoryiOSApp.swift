@@ -36,7 +36,7 @@ struct IOSRootView: View {
     @ObservedObject var router: AppRouter
 
     var body: some View {
-        if let workspace = services.workspace {
+        if let workspace = services.workspace, let recordingFiler = services.recordingFiler {
             TabView(selection: $router.tab) {
                 NavigationStack {
                     SpeakView(
@@ -56,8 +56,7 @@ struct IOSRootView: View {
                     .badge(laterBadge)
 
                 NavigationStack {
-                    NotebookRecallView(workspace: workspace)
-                        .navigationTitle("Notebook")
+                    RecordingNotebookView(workspace: workspace, store: services.organizer, filer: recordingFiler)
                 }
                 .tabItem { Label("Notebook", systemImage: "book.closed.fill") }
                 .tag(AppTab.notebook)

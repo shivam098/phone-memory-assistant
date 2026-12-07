@@ -428,16 +428,22 @@ public final class AppleOnDeviceSpeechTranscriber: OnDeviceSpeechTranscriber {
 public struct PowerThermalEligibility: Equatable, Sendable {
     public var isOnExternalPower: Bool
     public var isLowPowerModeEnabled: Bool
+    public var isBatteryLow: Bool
     public var thermalState: ProcessInfo.ThermalState
 
-    public init(isOnExternalPower: Bool, isLowPowerModeEnabled: Bool, thermalState: ProcessInfo.ThermalState) {
+    public init(isOnExternalPower: Bool, isLowPowerModeEnabled: Bool, thermalState: ProcessInfo.ThermalState, isBatteryLow: Bool = false) {
         self.isOnExternalPower = isOnExternalPower
         self.isLowPowerModeEnabled = isLowPowerModeEnabled
         self.thermalState = thermalState
+        self.isBatteryLow = isBatteryLow
     }
 
     public var canRunAutomaticInference: Bool {
-        guard isOnExternalPower, !isLowPowerModeEnabled else { return false }
+        isOnExternalPower && canRunOnBattery
+    }
+
+    public var canRunOnBattery: Bool {
+        guard !isBatteryLow, !isLowPowerModeEnabled else { return false }
         switch thermalState {
         case .nominal, .fair:
             return true
@@ -454,14 +460,25 @@ public struct PowerThermalEligibility: Equatable, Sendable {
 public final class MemoryWorkspaceModel: ObservableObject {
     @Published public private(set) var sources: [Source] = []
     @Published public private(set) var pendingRecords: [PendingAudioRecord] = [] {
-        didSet { if oldValue != pendingRecords { onPendingRoutingChange?() } }
+        didSet {
+            if oldValue != pendingRecords {
+                if !pendingFailures.isEmpty {
+                    let ids = Set(pendingRecords.map(\.id))
+                    pendingFailures = pendingFailures.filter { ids.contains($0.key) }
+                }
+                onPendingRoutingChange?()
+            }
+        }
     }
     public var onPendingRoutingChange: (() -> Void)?
+    /// Fired after loading the unlocked journal, including foreground ASR and overnight merge.
+    public var onSourcesLoaded: (() -> Void)?
     @Published public private(set) var episodes: [Episode] = []
     @Published public private(set) var episodeCards: [EpisodeCard] = []
     @Published public private(set) var todayDigest: DailyDigest?
     @Published public private(set) var isVaultLocked: Bool = false
     @Published public private(set) var isProcessingNow: Bool = false
+    @Published public private(set) var pendingFailures: [UUID: String] = [:]
     @Published public var statusBanner: String?
     @Published public var lastProviderError: ProviderFailure?
     @Published public var lastAnswer: TimeWindowAnswer?
@@ -570,6 +587,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
             isVaultLocked = false
             sources = loaded
             lastReadRevisions = Dictionary(loaded.map { ($0.id, $0.revision) }, uniquingKeysWith: { max($0, $1) })
+            onSourcesLoaded?()
             try index.open()
             try index.syncSources(loaded)
             rebuildDerivedLayers(nowMs: nowMs)
@@ -593,6 +611,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
             episodeCards = []
             todayDigest = nil
             searchHits = []
+            pendingFailures = [:]
         } else {
             refreshAll()
         }
@@ -827,12 +846,20 @@ public final class MemoryWorkspaceModel: ObservableObject {
             do {
                 // Re-read after each suspension: a grant may have changed since we listed the queue.
                 guard let rec = try pendingStore.listRecords().first(where: { $0.id == item.id }) else { continue }
+                if vault.alreadyHandledRecording(rec.id) {
+                    try pendingStore.removeRecord(id: rec.id)
+                    refreshAll()
+                    continue
+                }
+                if isVaultLocked && vault.hasStagedCopy(of: rec.id) { continue }
+                pendingFailures.removeValue(forKey: rec.id)
                 let route = forceLocalOverride ? .local : rec.processingRoute ?? .held
                 let cloud = route != .local
                 if cloud && !allowCloud { continue }
                 if cloud, let failure = audioRouteFailure(route, mode: rec.mode, id: rec.id) {
                     lastProviderError = failure
                     statusBanner = failure.message
+                    if !isVaultLocked { pendingFailures[rec.id] = failure.message }
                     continue
                 }
                 let aacData = try pendingStore.decryptPendingAudio(for: rec)
@@ -859,6 +886,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
                         // Zero silent fallback: keep pending audio queued and surface explicit error
                         lastProviderError = err
                         statusBanner = err.message
+                        if !isVaultLocked { pendingFailures[rec.id] = err.message }
                         continue
                     }
                 } else {
@@ -927,11 +955,12 @@ public final class MemoryWorkspaceModel: ObservableObject {
                     retainedAudio: retainedChunks
                 )
                 builtSource.transcriptionBadge = transcriptionBadge
+                builtSource.importedAudio = rec.importedAudio
 
                 let keepPlayback = retainedChunks.first?.availability(at: nowMs) == .available
                 if isVaultLocked {
                     try vault.stageSourceWhileLocked(builtSource, playback: keepPlayback ? aacData : nil)
-                } else {
+                } else if !vault.alreadyHandledRecording(sourceId) {
                     if keepPlayback { try vault.storeRetainedAudio(sourceId: sourceId, sequence: 1, audioBytes: aacData) }
                     try vault.saveSource(builtSource)
                 }
@@ -939,7 +968,9 @@ public final class MemoryWorkspaceModel: ObservableObject {
                 statusBanner = transcriptionBadge
                 refreshAll(nowMs: nowMs)
             } catch {
-                statusBanner = "Pending transcription deferred: \(error.localizedDescription)"
+                let message = "Pending transcription deferred: \(error.localizedDescription)"
+                statusBanner = message
+                if !isVaultLocked { pendingFailures[item.id] = message }
                 continue
             }
         }
@@ -991,9 +1022,17 @@ public final class MemoryWorkspaceModel: ObservableObject {
         onSourceForgotten?(id)
     }
 
-    public func runSearch(query: String) {
+    public func fileRecording(_ filing: RecordingFiling, id: UUID, revision: Int64) throws {
+        if let source = try vault.fileRecording(filing, id: id, revision: revision),
+           let i = sources.firstIndex(where: { $0.id == id }) {
+            sources[i] = source
+        }
+    }
+
+    public func runSearch(query: String, section: NotebookSection? = nil) {
         guard !isVaultLocked else { return }
-        let byId = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
+        let scoped = sources.filter { section == nil || $0.notebookSection == section }
+        let byId = Dictionary(uniqueKeysWithValues: scoped.map { ($0.id, $0) })
         searchHits = (try? index.search(query: query, sourcesById: byId, options: RecallSearchOptions(useEmbeddings: true, limit: 10))) ?? []
     }
 

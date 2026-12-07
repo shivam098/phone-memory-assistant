@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		000D955FBA65CA50D1DC5711 /* RecordingNotebookView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EBB19FF505B08F7AAD70795 /* RecordingNotebookView.swift */; };
 		04253AD0A1BF4309167F3D76 /* CaptureLiveActivityController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9069078389130DE2D9E330C7 /* CaptureLiveActivityController.swift */; };
 		06A4A31755F87FC9772EC40E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 566472BE4E0EA332498CD239 /* Assets.xcassets */; };
 		0B73BCD781D056595188A505 /* QuickCaptureCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 784E55CAF9A18BE68734FDA7 /* QuickCaptureCoordinator.swift */; };
@@ -29,12 +30,14 @@
 		80DF65232CF90CF1E079E481 /* CaptureIntentRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEF514A32F10B36C807D99B3 /* CaptureIntentRunner.swift */; };
 		881DDB43513D07219C99270D /* MemoryCore in Frameworks */ = {isa = PBXBuildFile; productRef = 401683CC7344988C4CD8745C /* MemoryCore */; };
 		8A6518E00055A05BD6AD0ADE /* ItemEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1D1D78949C1E504A3AB0E3F /* ItemEditorView.swift */; };
+		8F9DD493278BCF6679019B24 /* RecordingNotebookFiler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11CB4A52FA6446FB347F77D7 /* RecordingNotebookFiler.swift */; };
 		9AB77410D5434A543B7695E4 /* CaptureActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3C6692D62DB678D08077AC4 /* CaptureActivityAttributes.swift */; };
 		9E216B647B7EE3B0989839C3 /* CaptureSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A685CBCC262AFDCCC987CBAD /* CaptureSettings.swift */; };
 		A7794B3CB1DEC88AC9660E9E /* CaptureIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B08DE1FB39444D70A41075E0 /* CaptureIntents.swift */; };
 		A808E3FA06F3C5098E810E43 /* ReminderScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA386C520676EAE511F7A7A6 /* ReminderScheduler.swift */; };
 		AB7F82BDBB7106A8267247EC /* CaptureFiler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16A514CEB440460AAAE89264 /* CaptureFiler.swift */; };
 		B224E1A41FB5F2F12B6CD284 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9170D0B7F5B54493432C2DD1 /* PrivacyInfo.xcprivacy */; };
+		C39B49C6ECAA192467842C08 /* RecordingNotebookTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30806370BBC63FCB7A9F6D0F /* RecordingNotebookTests.swift */; };
 		CB6F1330FDA102CD8405624F /* CaptureIntentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A19570FE87B2E52359911E86 /* CaptureIntentTests.swift */; };
 		CDB40A4AEBF68B6062FD619E /* CaptureActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3C6692D62DB678D08077AC4 /* CaptureActivityAttributes.swift */; };
 		CDEA2CD56CD3824123B94DDB /* SharedCaptureState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CCB5385C37E21CA9D7F293B /* SharedCaptureState.swift */; };
@@ -94,6 +97,7 @@
 		0422BA0503AC4E743E27E1CC /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppServices.swift; sourceTree = "<group>"; };
 		0AF6EBAE4A90FF5F18EA7253 /* PhoneMemoryiOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PhoneMemoryiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		0F4581ED01C6C851D47DB540 /* MoreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreView.swift; sourceTree = "<group>"; };
+		11CB4A52FA6446FB347F77D7 /* RecordingNotebookFiler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingNotebookFiler.swift; sourceTree = "<group>"; };
 		1596FE280E7DC39D63C55D9D /* CaptureControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureControls.swift; sourceTree = "<group>"; };
 		16A514CEB440460AAAE89264 /* CaptureFiler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFiler.swift; sourceTree = "<group>"; };
 		18615652957C1FB91AB25787 /* OrganizedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrganizedView.swift; sourceTree = "<group>"; };
@@ -105,6 +109,8 @@
 		2BA621513212AA6A7E4640B8 /* PhoneMemoryWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = PhoneMemoryWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		2CCB5385C37E21CA9D7F293B /* SharedCaptureState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedCaptureState.swift; sourceTree = "<group>"; };
 		2DBF20D0B7630AC17211E0CB /* RecorderStartTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecorderStartTests.swift; sourceTree = "<group>"; };
+		30806370BBC63FCB7A9F6D0F /* RecordingNotebookTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingNotebookTests.swift; sourceTree = "<group>"; };
+		3EBB19FF505B08F7AAD70795 /* RecordingNotebookView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingNotebookView.swift; sourceTree = "<group>"; };
 		54294EE3CECACCD9FC0B27C6 /* CaptureFilerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFilerTests.swift; sourceTree = "<group>"; };
 		566472BE4E0EA332498CD239 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		5B964CD4ED22C5CA25D84472 /* PhoneMemoryiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMemoryiOSApp.swift; sourceTree = "<group>"; };
@@ -190,6 +196,7 @@
 				C7E4AAA37E1306BD6116B4EE /* JustCapturedCard.swift */,
 				0F4581ED01C6C851D47DB540 /* MoreView.swift */,
 				18615652957C1FB91AB25787 /* OrganizedView.swift */,
+				3EBB19FF505B08F7AAD70795 /* RecordingNotebookView.swift */,
 				204006C09211F438DF5C47BF /* SpeakView.swift */,
 				69CF53997375676BBD769C77 /* Theme.swift */,
 			);
@@ -208,6 +215,7 @@
 				7983BFE116F3349D5EB87EFF /* DebugHooks.swift */,
 				B044A8A6858CB682BC48DD50 /* LiveSpeechEngines.swift */,
 				784E55CAF9A18BE68734FDA7 /* QuickCaptureCoordinator.swift */,
+				11CB4A52FA6446FB347F77D7 /* RecordingNotebookFiler.swift */,
 				DA386C520676EAE511F7A7A6 /* ReminderScheduler.swift */,
 				F291BA3525A22266B7C07827 /* SpeechModelSetup.swift */,
 			);
@@ -250,6 +258,7 @@
 				54294EE3CECACCD9FC0B27C6 /* CaptureFilerTests.swift */,
 				A19570FE87B2E52359911E86 /* CaptureIntentTests.swift */,
 				2DBF20D0B7630AC17211E0CB /* RecorderStartTests.swift */,
+				30806370BBC63FCB7A9F6D0F /* RecordingNotebookTests.swift */,
 			);
 			path = PhoneMemoryiOSTests;
 			sourceTree = "<group>";
@@ -485,6 +494,8 @@
 				459E1FC857A38C177C3BB45F /* OrganizedView.swift in Sources */,
 				3E2C03D584BF09F515A657AE /* PhoneMemoryiOSApp.swift in Sources */,
 				0B73BCD781D056595188A505 /* QuickCaptureCoordinator.swift in Sources */,
+				8F9DD493278BCF6679019B24 /* RecordingNotebookFiler.swift in Sources */,
+				000D955FBA65CA50D1DC5711 /* RecordingNotebookView.swift in Sources */,
 				A808E3FA06F3C5098E810E43 /* ReminderScheduler.swift in Sources */,
 				CDEA2CD56CD3824123B94DDB /* SharedCaptureState.swift in Sources */,
 				1B7D1FF8F0F18D921EDC263F /* SpeakView.swift in Sources */,
@@ -509,6 +520,7 @@
 				E9C1C8A2D3AD11340327A8EC /* CaptureFilerTests.swift in Sources */,
 				CB6F1330FDA102CD8405624F /* CaptureIntentTests.swift in Sources */,
 				D69DDBC604F15109E84FCBBE /* RecorderStartTests.swift in Sources */,
+				C39B49C6ECAA192467842C08 /* RecordingNotebookTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

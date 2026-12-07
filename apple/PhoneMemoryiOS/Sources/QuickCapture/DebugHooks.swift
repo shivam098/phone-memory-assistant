@@ -33,6 +33,28 @@ enum DebugHooks {
     static var dumpEnabled: Bool { launchFlag("PMDebugDumpState") }
     static var simulatedLock = launchFlag("PMDebugSimulateLock")
 
+    #if targetEnvironment(simulator)
+    static var notebookFixture: UUID? {
+        ProcessInfo.processInfo.environment["PM_NOTEBOOK_FIXTURE"].flatMap(UUID.init(uuidString:))
+    }
+
+    /// Simulates finalized ASR only; the rendered rows are produced by the real filers and journal.
+    static func seedNotebook(workspace: MemoryWorkspaceModel, filer: CaptureFiler) {
+        let date = Date()
+        let ms = Int64(date.timeIntervalSince1970 * 1000)
+        do {
+            try workspace.vault.saveSource(Source(createdAt: ms, origin: .dictaphone, text: "I need to pack the amber compass."))
+            try workspace.vault.saveSource(Source(createdAt: ms, origin: .listening,
+                text: "Idea: violet lanterns. Remind me to inspect the violet lamps tomorrow at 9 am."))
+            try workspace.saveTypedNote("The cobalt notebook is a typed note.")
+            let source = Source.quickCapture(createdAt: date, text: "Idea: mint postcards.", producer: "UI fixture", durationMs: 2000)
+            let record = CaptureRecord(sourceId: source.id, createdAt: date, durationMs: 2000, localeIdentifier: "en-IN",
+                speechEngine: "UI fixture", mode: .organize, trigger: "Speak", organizer: nil, organizerReason: "")
+            Task { _ = await filer.save(source: source, record: record, language: .englishIndia) }
+        } catch { assertionFailure("Could not seed the isolated Notebook UI fixture: \(error)") }
+    }
+    #endif
+
     /// `-name value` from the launch arguments, read directly: in one UI-test launch the defaults
     /// argument domain came back without `-PMDebugAudioFile` although the process had it.
     private static func launchValue(_ name: String) -> String? {

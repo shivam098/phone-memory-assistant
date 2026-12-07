@@ -61,6 +61,7 @@ final class ScreenshotTourTests: XCTestCase {
             snap("00-speech-ready-\(language)")
             return
         }
+
         snap("00-speech-setup-\(language)")
         download.tap()
         let card = app.descendants(matching: .any)["speechModelSetupCard"].firstMatch
@@ -68,6 +69,76 @@ final class ScreenshotTourTests: XCTestCase {
         let result = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: card)], timeout: 900)
         XCTAssertEqual(result, .completed, "The speech model didn't install")
         snap("00-speech-ready-\(language)")
+    }
+
+    func testNotebookRecordingSections() {
+        let app = XCUIApplication()
+        app.launchEnvironment["PM_NOTEBOOK_FIXTURE"] = UUID().uuidString
+        app.launchArguments = ["-organizerPreference", "rulesOnly"]
+        app.launch()
+        let notebook = app.tabBars.buttons["Notebook"]
+        XCTAssertTrue(notebook.waitForExistence(timeout: 20))
+        notebook.tap()
+        func row(_ words: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", words)).firstMatch
+        }
+        XCTAssertTrue(row("To-do: Pack the amber compass").waitForExistence(timeout: 15))
+        XCTAssertTrue(row("Note / idea: Mint postcards").exists)
+        XCTAssertFalse(row("violet lanterns").exists)
+        XCTAssertFalse(row("cobalt notebook").exists)
+        snap("notebook-intentional")
+
+        app.segmentedControls.buttons["Companion"].tap()
+        if app.buttons["Organize now"].exists { app.buttons["Organize now"].tap() }
+        XCTAssertTrue(row("Note / idea: Violet lanterns").waitForExistence(timeout: 5))
+        XCTAssertTrue(row("Reminder mentioned: Inspect the violet lamps").exists)
+        XCTAssertTrue(row("Rules (on-device) · Offline").exists)
+        XCTAssertFalse(row("mint postcards").exists)
+        XCTAssertFalse(row("amber compass").exists)
+        snap("notebook-companion")
+        app.buttons["Transcript & playback"].tap()
+        XCTAssertTrue(app.buttons["Correct"].exists)
+
+        let query = app.textFields.firstMatch
+        query.tap()
+        query.typeText("violet\n")
+        XCTAssertTrue(row("Provenance:").waitForExistence(timeout: 5))
+        app.segmentedControls.buttons["Intentional"].tap()
+        XCTAssertFalse(row("violet").exists, "Neither the old search text nor its results may follow the section switch.")
+
+        app.segmentedControls.buttons["Other"].tap()
+        XCTAssertTrue(row("cobalt notebook").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("violet lanterns").exists)
+        XCTAssertFalse(row("mint postcards").exists)
+        snap("notebook-other")
+
+        app.tabBars.buttons["Organized"].tap()
+        app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Notes & ideas")).firstMatch.tap()
+        XCTAssertTrue(row("mint postcards").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("violet lanterns").exists, "Companion classifications must not create personal items.")
+    }
+
+    func testPublisherPrivacyPolicyLink() {
+        let app = XCUIApplication()
+        app.launch()
+        app.tabBars.buttons["More"].tap()
+        app.buttons["Privacy & data use"].tap()
+        let link = app.descendants(matching: .any)["publisherPrivacyPolicy"].firstMatch
+        for _ in 0..<5 where !link.isHittable { app.swipeUp() }
+        XCTAssertTrue(link.isHittable)
+        XCTAssertEqual(link.value as? String, "https://shivam098.github.io/phone-memory-assistant/privacy/")
+        snap("more-publisher-privacy-policy")
+
+        // The default tour stays offline. A release check can explicitly open the public URL.
+        if env["PM_OPEN_PUBLIC_POLICY"] == "1" {
+            link.tap()
+            let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+            XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15))
+            let heading = safari.webViews.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", "Privacy policy")).firstMatch
+            XCTAssertTrue(heading.waitForExistence(timeout: 20))
+            snap("publisher-privacy-policy-open")
+        }
     }
 
     func test01_CaptureFlowAndMainScreens() {

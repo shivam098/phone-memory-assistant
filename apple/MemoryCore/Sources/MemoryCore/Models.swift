@@ -364,6 +364,8 @@ public struct Source: Codable, Equatable, Sendable, Identifiable {
     public var bookmarks: [Bookmark]
     public var retainedAudio: [RetainedAudioChunk]
     public var transcriptionBadge: String?
+    public var importedAudio: Bool?
+    public var recordingFiling: RecordingFiling?
 
     public init(
         id: UUID = UUID(),

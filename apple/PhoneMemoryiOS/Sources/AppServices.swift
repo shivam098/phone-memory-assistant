@@ -53,6 +53,7 @@ final class AppServices: ObservableObject {
     let speechModel = SpeechModelSetup()
     let liveActivity = CaptureLiveActivityController()
     let filer: CaptureFiler
+    let recordingFiler: RecordingNotebookFiler?
     let capture: QuickCaptureCoordinator
     let notificationDelegate = NotificationDelegate()
 
@@ -65,7 +66,12 @@ final class AppServices: ObservableObject {
     private var backgroundSaveTask: UIBackgroundTaskIdentifier = .invalid
 
     private init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        var appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = DebugHooks.notebookFixture {
+            appSupport = URL.cachesDirectory.appendingPathComponent("NotebookUITest-\(fixture.uuidString)", isDirectory: true)
+        }
+        #endif
         let keyStore = AppleKeychainStore(service: "dev.phonememory.ios")
         var builtWorkspace: MemoryWorkspaceModel?
         var initError: String?
@@ -106,9 +112,19 @@ final class AppServices: ObservableObject {
         self.recorder = recorder
         self.filer = filer
         self.capture = capture
+        if let builtWorkspace {
+            recordingFiler = RecordingNotebookFiler(workspace: builtWorkspace, settings: settings)
+        } else {
+            recordingFiler = nil
+        }
 
         wire()
         organizer.load()
+        #if DEBUG && targetEnvironment(simulator)
+        if DebugHooks.notebookFixture != nil, let workspace = builtWorkspace, workspace.sources.isEmpty {
+            DebugHooks.seedNotebook(workspace: workspace, filer: filer)
+        }
+        #endif
         #if DEBUG
         DebugHooks.launched()
         if DebugHooks.simulatedLock {
@@ -173,6 +189,12 @@ final class AppServices: ObservableObject {
         }
 
         let center = NotificationCenter.default
+        for name in [UIDevice.batteryStateDidChangeNotification, UIDevice.batteryLevelDidChangeNotification,
+                     ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.recordingFiler?.enqueueMissing() }
+            })
+        }
         observers.append(center.addObserver(
             forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -233,6 +255,7 @@ final class AppServices: ObservableObject {
     func resumeAfterUnlock() {
         guard ProtectedData.isAvailable else { return }
         organizer.loadIfNeeded()
+        recordingFiler?.enqueueMissing()
         refreshSharedSnapshot()
         Task {
             // Let the vault merge what was sealed while locked first.

@@ -159,6 +159,20 @@ Imported and legacy unscoped audio waits for an explicit choice: process on
 device, authorize this item, or discard. Q&A has a separate text-only approval.
 See **More → Privacy & data use** for transfers, retention and lock-screen exposure.
 
+**Find a recording on iPhone:** In **Notebook → Intentional**, Speak shows the
+items it already filed; Dictaphone shows to-dos, notes/ideas, things for later
+and reminder mentions beside the recording. **Companion** shows only episodes
+from Companion sessions you started. **Other** holds notes and imports. Search
+and pending audio in Notebook follow the selected section. Expand a Recorder
+item to read the words behind it. These are mentions, not assignments: only
+Speak files into personal lists and schedules spoken reminders.
+
+Recorder classifies the saved transcript locally. **More → Capture settings →
+Organizing** defaults to Apple Intelligence when available, otherwise explained
+on-device rules. If **Apple Intelligence only** cannot run, Notebook offers
+retry or an explicit switch to rules. No new audio or text is sent. See
+[Recorder filing and Notebook sections](docs/product-spec.md#recorder-filing-and-notebook-sections-iphone).
+
 ## Try speak to organize (iPhone)
 
 Say what you're thinking; the iPhone organizes it

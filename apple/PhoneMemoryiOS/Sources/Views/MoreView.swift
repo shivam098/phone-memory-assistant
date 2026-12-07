@@ -51,6 +51,7 @@ struct MoreView: View {
                         }
                         Section("Recorder and imports") {
                             Text("Record only with everyone’s agreement. Pause when someone joins. Recording can continue through screen lock. Dictaphone keeps playable audio; Companion keeps speech and uses your rolling-buffer setting. Pending audio stays encrypted until processed. Selecting a file imports it; it does not authorize an upload.")
+                            Text("Once transcribed, Recorder files to-dos, ideas and other mentions beside the recording in Notebook. Classification reads only that transcript on this iPhone. It never schedules reminders from a recording.")
                             Text("In Notebook, Delete Audio keeps the transcript; Forget removes the saved source and its dependent recall results on this device. These actions cannot delete copies a provider already received.")
                         }
                         Section("Optional provider transfers") {
@@ -60,6 +61,8 @@ struct MoreView: View {
                         if let policy = Bundle.main.object(forInfoDictionaryKey: "PhoneMemoryPrivacyPolicyURL") as? String,
                            let url = URL(string: policy), url.scheme == "https", url.host != nil {
                             Link("Publisher’s privacy policy", destination: url)
+                                .accessibilityIdentifier("publisherPrivacyPolicy")
+                                .accessibilityValue(url.absoluteString)
                         }
                     }
                     .navigationTitle("Privacy & data use")
@@ -150,7 +153,7 @@ struct CaptureSettingsView: View {
             } header: {
                 Text("Organizing")
             } footer: {
-                Text("Both organizers run on this iPhone. Nothing is sent anywhere, and every result is labelled with the organizer that produced it.")
+                Text("This choice applies to Speak and Recorder transcripts. Organization runs on this iPhone, never sends audio or text, and each result names the organizer and the reason it ran. Recorder transcription has its own sharing settings.")
             }
 
             Section("Feedback") {
@@ -301,6 +304,11 @@ struct RecorderView: View {
                         }
                         .pickerStyle(.segmented)
                         .disabled(recorder.phase != .stopped)
+
+                        Text(workspace.captureMode == .dictaphone
+                             ? "After transcription, find this recording and its on-device classifications in Notebook → Intentional."
+                             : "After transcription and unlock, find these episodes in Notebook → Companion. Mentioned tasks and reminders never trigger alerts.")
+                            .font(.footnote).foregroundStyle(.secondary)
 
                         if workspace.captureMode == .dictaphone {
                             Picker("Process Policy", selection: Binding(

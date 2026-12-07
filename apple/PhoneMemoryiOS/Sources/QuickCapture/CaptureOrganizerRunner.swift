@@ -127,10 +127,16 @@ final class CaptureOrganizerRunner {
         now: Date
     ) async -> OrganizeOutcome {
         defer { prewarmed = nil }
-        let rules = RulesOrganizer(now: now)
+        // A Recorder transcript can be much longer than a spoken thought. Keep tokenization,
+        // rule parsing and proposal verification off the UI/recording-control actor.
+        func runRules() async -> OrganizerOutput {
+            await Task.detached(priority: .utility) {
+                RulesOrganizer(now: now).organize(transcript, mode: mode, listNames: listNames)
+            }.value
+        }
         if preference == .rulesOnly {
             return .organized(
-                rules.organize(transcript, mode: mode, listNames: listNames),
+                await runRules(),
                 reason: "You chose the rules organizer."
             )
         }
@@ -141,7 +147,7 @@ final class CaptureOrganizerRunner {
                 return .needsAttention(problem: "\(availability.reason) Your words are saved. Organize them with rules, or try again later.")
             }
             return .organized(
-                rules.organize(transcript, mode: mode, listNames: listNames),
+                await runRules(),
                 reason: "\(availability.reason) The rules organizer filed this instead."
             )
         }
@@ -151,13 +157,14 @@ final class CaptureOrganizerRunner {
             let proposals = try await withDeadline(seconds: 20) {
                 try await Self.propose(session: session, transcript: transcript)
             }
-            let output = OrganizerVerifier(now: now).verify(proposals, transcript: transcript, mode: mode, listNames: listNames)
+            let output = await Task.detached(priority: .utility) {
+                OrganizerVerifier(now: now).verify(proposals, transcript: transcript, mode: mode, listNames: listNames)
+            }.value
             if output.candidates.isEmpty {
-                let fallback = rules.organize(transcript, mode: mode, listNames: listNames)
                 if preference == .appleIntelligenceOnly {
                     return .needsAttention(problem: "Apple Intelligence didn't find anything it could tie to your words. Your words are saved. Organize them with rules, or keep them as a note.")
                 }
-                return .organized(fallback, reason: "Apple Intelligence's suggestions didn't match your words, so the rules organizer filed this instead.")
+                return .organized(await runRules(), reason: "Apple Intelligence's suggestions didn't match your words, so the rules organizer filed this instead.")
             }
             let dropped = output.dropped.isEmpty ? "" : " \(output.dropped.count) suggestion(s) that didn't match your words weren't filed."
             return .organized(output, reason: "Apple Intelligence on this iPhone organized this.\(dropped)")
@@ -167,7 +174,7 @@ final class CaptureOrganizerRunner {
                 return .needsAttention(problem: "\(why) Your words are saved. Organize them with rules, or try again.")
             }
             return .organized(
-                rules.organize(transcript, mode: mode, listNames: listNames),
+                await runRules(),
                 reason: "\(why) The rules organizer filed this instead."
             )
         }

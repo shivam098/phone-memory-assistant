@@ -11,8 +11,10 @@ public enum ProviderDisclosure {
 }
 
 /// Cross-platform Notebook & Source inspector supporting timestamped segment jump, bookmark notes, user correction, and complete Forget.
-public struct NotebookRecallView: View {
+public struct NotebookRecallView<SourceDetails: View>: View {
     @ObservedObject var workspace: MemoryWorkspaceModel
+    private let section: NotebookSection?
+    private let sourceDetails: (Source) -> SourceDetails
     @State private var noteDraft: String = ""
     @State private var searchQuery: String = ""
     @State private var editing: NotebookCorrectionDraft?
@@ -24,8 +26,24 @@ public struct NotebookRecallView: View {
         var destination: CloudEndpointConfig
     }
 
-    public init(workspace: MemoryWorkspaceModel) {
+    public init(workspace: MemoryWorkspaceModel) where SourceDetails == EmptyView {
         self.workspace = workspace
+        self.section = nil
+        self.sourceDetails = { _ in EmptyView() }
+    }
+
+    public init(workspace: MemoryWorkspaceModel, section: NotebookSection, @ViewBuilder sourceDetails: @escaping (Source) -> SourceDetails) {
+        self.workspace = workspace
+        self.section = section
+        self.sourceDetails = sourceDetails
+    }
+
+    private var sources: [Source] {
+        workspace.sources.filter { section == nil || $0.notebookSection == section }
+    }
+
+    private var pending: [PendingAudioRecord] {
+        workspace.pendingRecords.filter { section == nil || $0.notebookSection == section }
     }
 
     public var body: some View {
@@ -38,7 +56,7 @@ public struct NotebookRecallView: View {
                         .background(Color.orange.opacity(0.15))
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 } else {
-                    quickNoteSection
+                    if section == nil || section == .other { quickNoteSection }
                     pendingQueueSection
                     hybridSearchSection
                     sourcesListSection
@@ -98,10 +116,10 @@ public struct NotebookRecallView: View {
 
     @ViewBuilder
     private var pendingQueueSection: some View {
-        if !workspace.pendingRecords.isEmpty || workspace.isProcessingNow {
-            GroupBox("Pending Capture Queue (\(workspace.pendingRecords.count))") {
+        if !pending.isEmpty || (section == nil && workspace.isProcessingNow) {
+            GroupBox("Pending Capture Queue (\(pending.count))") {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(workspace.pendingRecords) { rec in
+                    ForEach(pending) { rec in
                         VStack(alignment: .leading) {
                             Label("\(rec.importedAudio == true ? "Imported audio" : rec.mode.label) • \(max(rec.durationMs / 1000, 1))s · \(rec.id.uuidString.prefix(8))", systemImage: "waveform")
                             Text(Date(timeIntervalSince1970: Double(rec.createdAtMs) / 1000), format: .dateTime)
@@ -109,6 +127,10 @@ public struct NotebookRecallView: View {
                             if workspace.mayUpload(rec), let dest = workspace.providerSettings.cloudConfigs[.speechAsr] {
                                 Text("Cloud · audio · \(dest.destinationLabel)")
                                 Button("Revoke cloud for this item") { setCloud(rec.id, nil) }
+                                if section != nil {
+                                    Button("Process this authorized item") { workspace.startForegroundProcessNow(only: rec.id) }
+                                        .disabled(workspace.isProcessingNow)
+                                }
                             } else {
                                 Text(rec.processingRoute == .local ? "Offline" : "Held — choose how to process")
                                 if !workspace.providerSettings.offlineOnly, let dest = workspace.providerSettings.cloudConfigs[.speechAsr] {
@@ -120,10 +142,13 @@ public struct NotebookRecallView: View {
                             }
                             .disabled(workspace.isProcessingNow)
                             Button("Discard pending audio…", role: .destructive) { discardID = rec.id }
+                            if section != nil, let problem = workspace.pendingFailures[rec.id] {
+                                Text(problem).font(.caption)
+                            }
                         }
                         Divider()
                     }
-                    if let message = workspace.statusBanner { Text(message).font(.caption) }
+                    if section == nil, let message = workspace.statusBanner { Text(message).font(.caption) }
                     HStack {
                         if workspace.isProcessingNow {
                             ProgressView()
@@ -134,7 +159,7 @@ public struct NotebookRecallView: View {
                             Button("Cancel", role: .destructive) {
                                 workspace.cancelForegroundProcessNow()
                             }
-                        } else {
+                        } else if section == nil {
                             Button("Process now") {
                                 workspace.startForegroundProcessNow()
                             }
@@ -147,19 +172,20 @@ public struct NotebookRecallView: View {
     }
 
     private var hybridSearchSection: some View {
-        GroupBox("Cross-Script Hybrid Search (FTS5 + Accelerate)") {
+        GroupBox(section == nil ? "Cross-Script Hybrid Search (FTS5 + Accelerate)" : "Search this section") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     TextField("Search Hindi / Hinglish / English (e.g. 'neela box', 'शुक्रवार', 'drawer')…", text: $searchQuery)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit {
-                            workspace.runSearch(query: searchQuery)
+                            workspace.runSearch(query: searchQuery, section: section)
                         }
                     Button("Search") {
-                        workspace.runSearch(query: searchQuery)
+                        workspace.runSearch(query: searchQuery, section: section)
                     }
                 }
-                ForEach(workspace.searchHits) { hit in
+                let revisions = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0.revision) })
+                ForEach(workspace.searchHits.filter { revisions[$0.sourceId] == $0.revision }) { hit in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(hit.snippet)
                             .font(.subheadline)
@@ -175,15 +201,15 @@ public struct NotebookRecallView: View {
     }
 
     private var sourcesListSection: some View {
-        GroupBox("Captured & Imported Sources (\(workspace.sources.count))") {
-            if workspace.sources.isEmpty {
-                Text("No sources stored yet.")
+        GroupBox("\(section.map { "\($0.rawValue) sources" } ?? "Captured & Imported Sources") (\(sources.count))") {
+            if sources.isEmpty {
+                Text(section == nil ? "No sources stored yet." : "Nothing saved in this section yet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 4)
             } else {
                 VStack(alignment: .leading, spacing: 12) {
-                    ForEach(workspace.sources) { src in
+                    ForEach(sources) { src in
                         sourceCard(src)
                         Divider()
                     }
@@ -196,7 +222,7 @@ public struct NotebookRecallView: View {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("\(src.origin.label) (rev \(src.revision))")
+                Text("\(src.importedAudio == true ? "Imported audio" : src.origin.label) (rev \(src.revision))")
                     .font(.headline)
                 Spacer()
                 let audioState = src.audioAvailability(for: 0, nowMs: nowMs)
@@ -218,7 +244,22 @@ public struct NotebookRecallView: View {
                 .controlSize(.small)
             }
 
-            if let badge = src.transcriptionBadge { Text(badge).font(.caption.bold()) }
+            if section != nil {
+                Text(Date(timeIntervalSince1970: Double(src.createdAt) / 1000), format: .dateTime)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let badge = src.transcriptionBadge { Text("Transcription: \(badge)").font(.caption.bold()) }
+            sourceDetails(src)
+            if section != nil && (src.isRecorderTranscript || src.origin == .quickCapture) {
+                DisclosureGroup("Transcript & playback") { transcriptDetails(src, nowMs: nowMs) }
+            } else {
+                transcriptDetails(src, nowMs: nowMs)
+            }
+        }
+    }
+
+    private func transcriptDetails(_ src: Source, nowMs: Int64) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             if !src.sortedBookmarks.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Bookmarks")

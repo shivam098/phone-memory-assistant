@@ -56,7 +56,8 @@ public final class IOSBackgroundProcessingCoordinator: @unchecked Sendable {
         return PowerThermalEligibility(
             isOnExternalPower: charging,
             isLowPowerModeEnabled: lpm,
-            thermalState: thermal
+            thermalState: thermal,
+            isBatteryLow: (0...0.15).contains(UIDevice.current.batteryLevel)
         )
     }
 

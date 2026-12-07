@@ -124,6 +124,39 @@ final class RecordingConsentTests: XCTestCase {
         XCTAssertEqual(meta["sampleRate"] as? Int, 8000)
         XCTAssertEqual(meta["durationSeconds"] as? Int, 2)
         XCTAssertEqual(retry.pendingRecords.map(\.id), [second.id])
+        let imported = try XCTUnwrap(retry.sources.first { $0.id == first.id })
+        XCTAssertEqual(imported.notebookSection, .other)
+        XCTAssertFalse(imported.isRecorderTranscript)
+    }
+
+    func testLeftoverQueueEntryCannotResendOrRecreateACorrectedOrForgottenRecording() async throws {
+        let ws = try open()
+        try configure(ws)
+        try ws.setModeCloud(.dictaphone, destination: destination)
+        let id = try enqueue(ws, 7, .dictaphone)
+        let queue = directory.appendingPathComponent("pending")
+        let manifest = queue.appendingPathComponent("pending.manifest.enc")
+        let audio = queue.appendingPathComponent(try XCTUnwrap(ws.pendingRecords.first).encryptedAudioFilename)
+        let entry = try Data(contentsOf: manifest), sealedAudio = try Data(contentsOf: audio)
+        func restoreLeftover() throws {
+            try sealedAudio.write(to: audio)
+            try entry.write(to: manifest)
+        }
+        await ws.runAutomaticChargingPass { power }
+        let segment = try XCTUnwrap(ws.sources.first?.segments.first)
+        try ws.correctSegment(sourceId: id, segmentId: segment.id, newText: "Corrected lantern.")
+        try restoreLeftover()
+        await ws.runAutomaticChargingPass { power }
+        XCTAssertEqual(ws.sources.first?.text, "Corrected lantern.")
+        XCTAssertTrue(ws.pendingRecords.isEmpty)
+        try ws.forgetSource(id: id)
+        try restoreLeftover()
+        let reopened = try open()
+        await reopened.runAutomaticChargingPass { power }
+        XCTAssertTrue(reopened.sources.isEmpty)
+        XCTAssertTrue(reopened.pendingRecords.isEmpty)
+        XCTAssertTrue(reopened.vault.wasForgotten(id))
+        XCTAssertEqual(wire.audio.count, 1)
     }
 
     func testModeRevocationEndpointChangesAndOfflineOnlyDoNotRevivePendingGrants() async throws {

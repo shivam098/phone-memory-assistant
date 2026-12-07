@@ -44,6 +44,8 @@
 	<string>Apple speech recognition transcribes spoken thoughts and recordings on this iPhone. Recorder sends audio to your configured provider only if you separately authorize its mode or that recording.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>PhoneMemoryPrivacyPolicyURL</key>
+	<string>https://shivam098.github.io/phone-memory-assistant/privacy/</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
