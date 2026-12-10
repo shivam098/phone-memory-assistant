@@ -21,7 +21,7 @@ enum CaptureTriggerLabel {
 struct CaptureThoughtIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Capture a thought"
     static let description = IntentDescription(
-        "Starts listening right away. Speak, then run it again or tap Stop. Phone Memory transcribes on this iPhone and files what you said as tasks, notes, reminders or Later items.",
+        "Starts listening right away. Speak, then run it again or tap Stop. Your words are transcribed on this device and filed as tasks, notes, reminders or Later items.",
         categoryName: "Capture"
     )
 
