@@ -137,11 +137,4 @@ enum EvidenceText {
               let source = workspace.sources.first(where: { $0.id == span.source }) else { return nil }
         return span.resolve(in: source)
     }
-
-    @MainActor
-    static func transcript(sourceId: UUID, in workspace: MemoryWorkspaceModel?) -> String? {
-        guard let source = workspace?.sources.first(where: { $0.id == sourceId }) else { return nil }
-        let text = source.segments.map(\.text).joined(separator: "\n")
-        return text.isEmpty ? nil : text
-    }
 }

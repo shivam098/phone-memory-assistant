@@ -79,7 +79,8 @@ final class AppServices: ObservableObject {
             builtWorkspace = try MemoryWorkspaceModel(
                 baseDirectoryURL: appSupport.appendingPathComponent("PhoneMemoryVault", isDirectory: true),
                 keyStore: keyStore,
-                credentialStore: AppleKeychainCredentialStore(service: "dev.phonememory.ios.credentials")
+                credentialStore: AppleKeychainCredentialStore(service: "dev.phonememory.ios.credentials"),
+                quickCaptureAudioRetention: settings.audioRetention
             )
         } catch {
             initError = error.localizedDescription
@@ -163,6 +164,11 @@ final class AppServices: ObservableObject {
         }
         workspace?.onSourceCorrected = { [weak self] old, new in
             self?.organizer.handleSourceCorrected(old: old, new: new)
+        }
+        // Playing kept audio would take the session from a capture or recording in progress.
+        workspace?.audioPlaybackBlocked = { [weak self] in
+            guard let self, capture.isRecording || recorder.phase == .active else { return nil }
+            return "Audio can't play while Companion is listening."
         }
         organizer.onChange = { [weak self] _ in
             self?.organizerDidChange()
@@ -255,6 +261,7 @@ final class AppServices: ObservableObject {
     func resumeAfterUnlock() {
         guard ProtectedData.isAvailable else { return }
         organizer.loadIfNeeded()
+        workspace?.expireAudioIfDue()
         recordingFiler?.enqueueMissing()
         refreshSharedSnapshot()
         Task {
@@ -262,7 +269,7 @@ final class AppServices: ObservableObject {
             try? await Task.sleep(for: .milliseconds(300))
             await processPendingCaptures()
             // A reminder filed while the app was off screen couldn't ask for notification permission
-            // ("Open Phone Memory once to allow reminder alerts"), so it is asked now, on screen.
+            // ("Open Companion once to allow reminder alerts"), so it is asked now, on screen.
             reconcileReminders()
         }
     }

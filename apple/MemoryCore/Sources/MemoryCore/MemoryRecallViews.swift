@@ -292,8 +292,23 @@ public struct NotebookRecallView<SourceDetails: View>: View {
 
             ForEach(src.segments) { seg in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(seg.text)
-                        .font(.body)
+                    if let start = seg.startMs, src.audioAvailability(for: start, nowMs: nowMs) == .available {
+                        // Tapping the words plays the audio from where they start.
+                        Button {
+                            workspace.playSourceAudio(source: src, offsetMs: start)
+                        } label: {
+                            Text(seg.text)
+                                .font(.body)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Plays the audio from here")
+                    } else {
+                        Text(seg.text)
+                            .font(.body)
+                    }
                     HStack(spacing: 8) {
                         Text("\(seg.provenance.rawValue) (\(seg.producer))")
                             .font(.caption2)

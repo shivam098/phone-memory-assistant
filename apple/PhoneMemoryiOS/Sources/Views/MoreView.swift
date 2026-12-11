@@ -3,7 +3,7 @@ import MemoryCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The rest of Phone Memory: capture settings, access points, the recorder, digest and providers.
+/// The rest of Companion: capture settings, access points, the recorder, digest and providers.
 struct MoreView: View {
     @ObservedObject var services: AppServices
     @ObservedObject var workspace: MemoryWorkspaceModel
@@ -12,7 +12,7 @@ struct MoreView: View {
         List {
             Section("Speak to organize") {
                 NavigationLink {
-                    CaptureSettingsView(settings: services.settings, reminders: services.reminders, speechModel: services.speechModel)
+                    CaptureSettingsView(settings: services.settings, reminders: services.reminders, speechModel: services.speechModel, workspace: workspace)
                 } label: {
                     Label("Capture settings", systemImage: "slider.horizontal.3")
                 }
@@ -47,7 +47,8 @@ struct MoreView: View {
                 NavigationLink("Privacy & data use") {
                     List {
                         Section("Speak to organize") {
-                            Text("Speech and organization run on this iPhone. Speak does not keep audio. The Notebook stores your transcript encrypted; Organized stores the items filed from it. The Live Activity can show your words and reminder notifications can show their titles on the Lock Screen.")
+                            Text("Speech and organization run on this iPhone. Speak keeps a compressed copy of each capture's audio, encrypted on this iPhone and never uploaded, so you can play it back: for 30 days unless you choose 7 days, Until I delete or Don't keep under Keep audio in Capture settings. Audio past its time is deleted automatically, and Delete Audio removes it but keeps the transcript.")
+                            Text("The Notebook stores your transcript encrypted; Organized stores the items filed from it. The Live Activity can show your words and reminder notifications can show their titles on the Lock Screen.")
                         }
                         Section("Recorder and imports") {
                             Text("Record only with everyone’s agreement. Pause when someone joins. Recording can continue through screen lock. Dictaphone keeps playable audio; Companion keeps speech and uses your rolling-buffer setting. Pending audio stays encrypted until processed. Selecting a file imports it; it does not authorize an upload.")
@@ -80,8 +81,12 @@ struct CaptureSettingsView: View {
     @ObservedObject var settings: CaptureSettings
     @ObservedObject var reminders: ReminderScheduler
     @ObservedObject var speechModel: SpeechModelSetup
+    let workspace: MemoryWorkspaceModel
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    /// A Keep audio choice that would delete audio already kept, waiting for confirmation.
+    @State private var pendingRetention: QuickCaptureAudioRetention?
+    @State private var capturesLosingAudio = 0
 
     var body: some View {
         Form {
@@ -132,6 +137,34 @@ struct CaptureSettingsView: View {
                 Text("Stopping")
             } footer: {
                 Text("You can always stop by pressing the same button, control or Action button again, or Stop in the Live Activity. A capture ends after 5 minutes.")
+            }
+
+            Section {
+                Picker("Keep audio", selection: Binding(
+                    get: { settings.audioRetention },
+                    set: { chooseRetention($0) }
+                )) {
+                    ForEach(QuickCaptureAudioRetention.allCases) { retention in
+                        Text(retention.label).tag(retention)
+                    }
+                }
+                .accessibilityIdentifier("keepAudioPicker")
+            } header: {
+                Text("Audio")
+            } footer: {
+                Text(settings.audioRetention.explanation)
+            }
+            .confirmationDialog(
+                capturesLosingAudio == 1 ? "Delete the audio of 1 capture?" : "Delete the audio of \(capturesLosingAudio) captures?",
+                isPresented: Binding(get: { pendingRetention != nil }, set: { if !$0 { pendingRetention = nil } }),
+                titleVisibility: .visible,
+                presenting: pendingRetention
+            ) { retention in
+                Button("Delete Audio", role: .destructive) { applyRetention(retention) }
+            } message: { retention in
+                Text(retention.keepsAudio
+                     ? "Audio older than \(retention.label) is deleted now. Transcripts and anything filed from them stay."
+                     : "Audio already kept is deleted now. Transcripts and anything filed from them stay.")
             }
 
             Section {
@@ -202,6 +235,24 @@ struct CaptureSettingsView: View {
             }
         }
     }
+
+    /// A choice that would delete audio already kept asks first; any other applies at once.
+    private func chooseRetention(_ retention: QuickCaptureAudioRetention) {
+        guard retention != settings.audioRetention else { return }
+        let losing = workspace.capturesLosingAudio(under: retention)
+        guard losing == 0 else {
+            capturesLosingAudio = losing
+            pendingRetention = retention
+            return
+        }
+        applyRetention(retention)
+    }
+
+    private func applyRetention(_ retention: QuickCaptureAudioRetention) {
+        pendingRetention = nil
+        settings.audioRetention = retention
+        workspace.applyQuickCaptureAudioRetention(retention)
+    }
 }
 
 /// How to reach capture from anywhere (spec: Access points). Every route is an explicit press.
@@ -217,9 +268,9 @@ struct AccessHelpView: View {
             }
             Section {
                 step(1, "Open Settings › Action Button.")
-                step(2, "Swipe to Controls, tap Choose a Control, then pick Phone Memory › Capture thought.")
+                step(2, "Swipe to Controls, tap Choose a Control, then pick Companion › Capture thought.")
                 step(3, "Press the Action button: listening starts with a haptic. Press it again to stop and organize.")
-                Text("Or choose Shortcut › Phone Memory › Capture a thought / Add to my Later stack.")
+                Text("Or choose Shortcut › Companion › Capture a thought / Add to my Later stack.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: {
@@ -227,21 +278,21 @@ struct AccessHelpView: View {
             }
             Section {
                 step(1, "Lock Screen: touch and hold, tap Customize › Lock Screen, tap a control at the bottom, then add Capture thought.")
-                step(2, "Control Center: swipe down, tap +, Add a Control, then Phone Memory.")
-                step(3, "Lock Screen widgets: under the clock, add Phone Memory's capture or Later count widget.")
+                step(2, "Control Center: swipe down, tap +, Add a Control, then Companion.")
+                step(3, "Lock Screen widgets: under the clock, add Companion's capture or Later count widget.")
             } header: {
                 Label("Lock Screen and Control Center", systemImage: "lock.iphone")
             }
             Section {
-                step(1, "Touch and hold the Home Screen, tap Edit › Add Widget, then Phone Memory.")
+                step(1, "Touch and hold the Home Screen, tap Edit › Add Widget, then Companion.")
                 step(2, "The widget has a capture button and your Later count.")
             } header: {
                 Label("Home Screen", systemImage: "apps.iphone")
             }
             Section {
-                Text("“Capture a thought in Phone Memory”")
-                Text("“Add to my Later stack in Phone Memory”")
-                Text("“Show my Later stack in Phone Memory”")
+                Text("“Capture a thought in Companion”")
+                Text("“Add to my Later stack in Companion”")
+                Text("“Show my Later stack in Companion”")
                 ShortcutsLink()
                     .shortcutsLinkStyle(.automaticOutline)
                     .frame(maxWidth: .infinity)

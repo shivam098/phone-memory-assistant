@@ -1,8 +1,9 @@
 import AVFoundation
 import Foundation
 
-/// Where capture audio comes from. Buffers are handed to the speech engine as they arrive and are
-/// never written to disk: a spoken thought keeps only its transcript.
+/// Where capture audio comes from. Buffers are handed to the speech engine as they arrive and are never
+/// written to disk as they are; when Speak keeps audio, only a compressed, encrypted copy is saved with
+/// the transcript (`CaptureAudioRelay`).
 protocol CaptureAudioSource: AnyObject, Sendable {
     /// `onEnd`: the audio ended (the DEBUG file finished). `onInterrupted`: the input stopped by
     /// itself, with the reason to show.

@@ -8,6 +8,13 @@ public final class DecryptingAudioPlayer: NSObject, AVAudioPlayerDelegate, @unch
     private var player: AVAudioPlayer?
     private var activeSourceId: UUID?
     private var activeChunkStartMs: Int64 = 0
+    #if os(iOS)
+    /// Whether this player activated the shared audio session (and so may deactivate it). A capture's
+    /// session is never deactivated here.
+    private var activatedSession = false
+    #endif
+    /// Called on the main queue with the source whose playback reached its end or couldn't be decoded.
+    public var onFinish: (@Sendable (UUID?) -> Void)?
 
     public override init() {
         super.init()
@@ -17,6 +24,13 @@ public final class DecryptingAudioPlayer: NSObject, AVAudioPlayerDelegate, @unch
         lock.lock()
         defer { lock.unlock() }
         return player?.isPlaying ?? false
+    }
+
+    /// The source being played, if any.
+    public var playingSourceId: UUID? {
+        lock.lock()
+        defer { lock.unlock() }
+        return player == nil ? nil : activeSourceId
     }
 
     public var currentSourcePositionMs: Int64 {
@@ -52,10 +66,19 @@ public final class DecryptingAudioPlayer: NSObject, AVAudioPlayerDelegate, @unch
         player = audioPlayer
         activeSourceId = source.id
         activeChunkStartMs = targetChunk.startMs
-        let started = audioPlayer.play()
+        let started: Bool
+        do {
+            try activateSessionLocked()
+            started = audioPlayer.play()
+        } catch {
+            lock.unlock()
+            stop()
+            throw error
+        }
         lock.unlock()
 
         if !started {
+            stop()
             throw VaultError.missingAudioChunk("Audio output could not start decrypted stream playback.")
         }
     }
@@ -66,7 +89,53 @@ public final class DecryptingAudioPlayer: NSObject, AVAudioPlayerDelegate, @unch
         player = nil
         activeSourceId = nil
         activeChunkStartMs = 0
+        releaseSessionLocked()
         lock.unlock()
+    }
+
+    /// Playback has the session to itself: a capture stops playback before it starts listening.
+    private func activateSessionLocked() throws {
+        #if os(iOS)
+        guard !activatedSession else { return }
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .spokenAudio)
+        try session.setActive(true)
+        activatedSession = true
+        #endif
+    }
+
+    private func releaseSessionLocked() {
+        #if os(iOS)
+        guard activatedSession else { return }
+        activatedSession = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        #endif
+    }
+
+    public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        finished(player)
+    }
+
+    public func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        finished(player)
+    }
+
+    private func finished(_ ended: AVAudioPlayer) {
+        lock.lock()
+        guard ended === player else {
+            lock.unlock()
+            return
+        }
+        let finishedId = activeSourceId
+        player = nil
+        activeSourceId = nil
+        activeChunkStartMs = 0
+        releaseSessionLocked()
+        let callback = onFinish
+        lock.unlock()
+        if let callback {
+            DispatchQueue.main.async { callback(finishedId) }
+        }
     }
 }
 

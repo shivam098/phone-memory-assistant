@@ -32,12 +32,20 @@ Start here for coding agents and new contributors on any machine.
     `apple/PhoneMemoryMac` (menu-bar + Notebook macOS app with `AVAudioEngine`,
     sleep/lock/route pause, `IOKit.ps` charging/thermal monitor, in-memory
     decrypting playback, and sandbox entitlements), and `apple/PhoneMemoryiOS`
-    (iOS app with `AVAudioSession(.record)` only while active, lock-screen
+    (iOS app with an `AVAudioSession` recording only while active: `.record`
+    for the Recorder, a mixable `.playAndRecord` for Speak so intents can start
+    it from the background; lock-screen
     Pause/Stop/Bookmark controls, call/route pause without auto-resume,
     `BGProcessingTask` external-power queue, and Class A/B/C protection).
   - Speak to organize (iOS first tab; [spec](docs/product-spec.md#speak-to-organize)):
+    - the iPhone app is installed as **Companion** (App Store record "Your
+      Personal Companion"); bundle IDs, targets, the App Group and the Mac app
+      keep their Phone Memory names;
     - on-device speech, then the Apple Intelligence or rules organizer, files
       Tasks, Notes, Later items and Reminders into lists;
+    - each capture's compressed audio is kept encrypted on the device for the
+      Keep audio choice (7 days, 30 days default, Until I delete, Don't keep)
+      and plays from its card and Notebook entry;
     - the organizer core (`RulesOrganizer`, `SpokenDateParser`,
       `OrganizerVerifier`, `OrganizerStore`, locked staging) lives in
       `apple/MemoryCore/Sources/MemoryCore/Organizer`;

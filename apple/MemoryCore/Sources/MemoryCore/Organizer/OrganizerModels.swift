@@ -231,7 +231,7 @@ public struct CaptureRecord: Codable, Equatable, Identifiable, Sendable {
     public var organizedAfterUnlock: Bool
     /// Organized the moment it was said, on a locked iPhone; filed into your lists at the next unlock.
     public var organizedWhileLocked: Bool
-    /// Phone Memory was closed before the capture finished; organized from the last checkpoint, so the
+    /// The app was closed before the capture finished; organized from the last checkpoint, so the
     /// final few seconds may be missing.
     public var recoveredAfterInterruption: Bool
 
@@ -488,7 +488,8 @@ public struct LockedCaptureResult: Codable, Equatable, Sendable {
 }
 
 extension Source {
-    /// The transcript of one spoken thought: a single on-device ASR segment. Audio is never kept.
+    /// The transcript of one spoken thought: a single on-device ASR segment. Its audio, when the user's
+    /// Keep audio choice keeps it, is attached with `withCaptureAudio`.
     public static func quickCapture(
         id: UUID = UUID(),
         createdAt: Date,
@@ -503,6 +504,33 @@ extension Source {
             revision: 1,
             segments: [Segment(order: 0, text: text, provenance: .localAsr, producer: producer, startMs: 0, endMs: durationMs)]
         )
+    }
+
+    /// This spoken thought with the description of its playback copy: one compressed chunk of `bytes`
+    /// from its start, `durationMs` long, expiring as `retention` says. The bytes themselves go to the
+    /// vault with the copy (`MemoryWorkspaceModel.saveQuickCapture(_:playback:)`).
+    public func withCaptureAudio(bytes: Int, durationMs: Int64, retention: QuickCaptureAudioRetention) -> Source {
+        guard retention.keepsAudio, bytes > 0 else {
+            var copy = self
+            copy.retainedAudio = []
+            return copy
+        }
+        let length = max(durationMs, 1)
+        let capturedAtMs = createdAt + length
+        var copy = self
+        copy.retainedAudio = [RetainedAudioChunk(
+            sequence: 1,
+            startMs: 0,
+            endMs: length,
+            samples: Int(length * Int64(kSampleRate) / 1000),
+            codec: "audio/aac",
+            bitrateBps: 28_000,
+            capturedAtMs: capturedAtMs,
+            retention: .quickCaptureKept,
+            expiresAtMs: retention.expiresAtMs(capturedAtMs: capturedAtMs),
+            bytes: Int64(bytes)
+        )]
+        return copy
     }
 
     /// The words a spoken capture is organized from. A capture is one recognized segment; when the

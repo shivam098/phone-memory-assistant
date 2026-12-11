@@ -21,8 +21,11 @@ covers Android, iOS, macOS and Windows.
 **Added since (iOS).** [Speak to organize](#speak-to-organize): one press of
 the Action button, a control, a widget, Siri or the app captures a spoken
 thought. It is transcribed and organized on the iPhone into tasks, notes,
-Later items and reminders. This absorbs the former AI Note Taker app's lists
-and tasks.
+Later items and reminders, and its audio is kept encrypted on the iPhone for
+playback as the user's Keep audio choice says. This absorbs the former AI
+Note Taker app's lists and tasks. The iPhone app is installed as **Companion**
+(App Store record "Your Personal Companion"); bundle identifiers, targets and
+the macOS app keep the Phone Memory names.
 
 | Status | How to use this spec |
 | --- | --- |
@@ -128,6 +131,16 @@ changing mode means stopping and starting a new session.
 | Audio after transcription | **Kept by default** as encrypted playable audio; the user can delete the audio and keep the transcript | **Deleted by default** once its transcript is durably sealed; optional rolling encrypted compressed buffer of 24 hours, 3 days or 7 days that expires automatically |
 | When transcription runs | **On Stop by default**, under the **Process now** guards; can be set to wait for external power | **On external power by default**, including overnight while locked; **Process now** for a chosen window |
 | Timeline unit | One recording source with its bookmarks and one Episode Card | One session source split into conversation episodes, each with an Episode Card |
+
+Retained audio at a glance, including the iPhone's [Speak](#speak-to-organize)
+quick captures, which are not a capture mode (each is one short spoken
+thought, transcribed live on the device):
+
+| Source | Audio kept after transcription | Expiry | Delete Audio |
+| --- | --- | --- | --- |
+| Dictaphone recording | Encrypted playable copy | None; kept until deleted | Keeps the transcript and bookmarks |
+| Companion episode | None by default; optional rolling buffer of 24 hours, 3 days or 7 days | By capture time; never played once expired | Keeps the transcript |
+| Speak quick capture (iPhone) | Encrypted compressed copy (AAC, 16 kHz mono, about 28 kbps), on the device only; **Keep audio**: 7 days, 30 days (default), Until I delete, or Don't keep (transcript only) | Counted from the end of the capture; changing the choice re-dates audio already kept, and Don't keep deletes it; never played once expired | Keeps the transcript and everything filed from it |
 
 ### Dictaphone
 
@@ -380,8 +393,8 @@ evidence; Layers 1 and 2 are derived retrieval aids.
 thinking, they say it and it is organized for them. One explicit gesture starts
 listening. The words are transcribed on the device, and an on-device organizer
 files them as typed items in lists. This merges the former AI Note Taker (lists
-of tasks with notes, nested subtasks and due dates) into Phone Memory; **Speak**
-is the iPhone app's first tab. The organizer core (`RulesOrganizer`,
+of tasks with notes, nested subtasks and due dates) into the iPhone app,
+installed as **Companion**; **Speak** is its first tab. The organizer core (`RulesOrganizer`,
 `SpokenDateParser`, `OrganizerVerifier`, `OrganizerStore`) is in
 `apple/MemoryCore` with unit tests. The iOS app adds speech, Apple
 Intelligence, notifications and the access points.
@@ -424,7 +437,10 @@ Intelligence, notifications and the access points.
    - the organizer badge and the `Offline` egress badge;
    - the reason that organizer was used;
    - each item, with where it went or when it is due;
-   - **You said** (the transcript).
+   - **Play** (or **Stop**) for its kept audio, how long it is kept ("Kept
+     until 10 Jan") and **Delete Audio**;
+   - **You said** (the transcript). With audio kept, tapping a part of it plays
+     from where that part starts.
 
    One tap re-files an item to another kind or list, opens it for editing, or
    undoes the whole capture. **Mark all reviewed** clears the cards. The Live
@@ -436,10 +452,46 @@ and control, and `phonememory://capture?mode=later`.
 
 ### Spoken capture
 
-- Audio stays in memory and goes straight to the on-device recognizer; it is
-  never saved. Only the transcript is kept, as a `QUICK_CAPTURE` source in the
-  encrypted vault (16 KiB limit). It appears in Notebook, search and Ask, and
-  **Forget** works on it as on any source.
+- Audio goes straight to the on-device recognizer. The transcript is kept as a
+  `QUICK_CAPTURE` source in the encrypted vault (16 KiB limit). It appears in
+  Notebook, search and Ask, and **Forget** works on it as on any source,
+  removing its audio too.
+- **Kept audio.** So that a capture can be replayed when the transcript missed
+  words, a compressed copy of its audio (AAC, 16 kHz mono, about 28 kbps) is
+  encoded in memory while it is spoken and kept with the transcript, as the
+  **Keep audio** setting (Capture settings) says:
+
+  | Keep audio | What happens to each capture's audio |
+  | --- | --- |
+  | 7 days | Kept, then deleted 7 days after the capture ended |
+  | 30 days (default) | Kept, then deleted 30 days after the capture ended |
+  | Until I delete | Kept until **Delete Audio** or **Forget** |
+  | Don't keep | Not kept: only the transcript is saved |
+
+  - It is sealed into the saved-memory class like Dictaphone audio, never
+    written in the clear, excluded from backup and never sent anywhere: no
+    upload, no provider, and the Recorder's cloud transcription never reads it.
+  - The choice applies to all capture audio, not only new captures: a shorter
+    period expires older audio at once, a longer one keeps audio that hasn't
+    expired yet for longer, and **Don't keep** deletes it. Before a change
+    deletes audio already kept, Capture settings asks ("Delete the audio of 2
+    captures?").
+  - Expired audio is never played, even before cleanup has deleted it.
+    Cleanup runs at each vault load (launch, unlock, any save) and when the app
+    comes to the front; it needs the vault, so on a locked iPhone it waits for
+    unlock.
+  - **Play** on the capture's card and on its Notebook entry plays it, decrypted
+    in memory. Tapping a transcript segment plays from that segment's start
+    (a capture's single segment starts at 0). Playback is refused while a
+    capture or recording is listening, and starting one stops playback first.
+  - **Delete Audio** (card or Notebook) deletes the audio and keeps the
+    transcript at the same revision, so every citation still resolves. Audio
+    deleted, or expired, while the capture was still being spoken is never
+    brought back by a later checkpoint or the finished transcript.
+  - The audio heard so far is sealed with each checkpoint, so a capture
+    recovered after the app closed keeps it; the finished capture's audio
+    replaces it. On a locked iPhone, the capture's audio is sealed to the
+    vault's public key with its transcript and stored at the unlock-time merge.
 - Each item cites the words it came from as an `EvidenceSpan` into that
   transcript. Forgetting the transcript removes the items nobody touched. Items
   the user edited, completed or added subtasks to stay, without the citation,
@@ -497,7 +549,8 @@ and control, and `phonememory://capture?mode=later`.
     card that needs a look is resolved by checking or correcting the
     transcript there, then organizing it from the card.
 - A capture record keeps the language, speech engine, trigger, organizer,
-  reason, egress badge and any dropped suggestions, never audio.
+  reason, egress badge and any dropped suggestions, never audio; a capture's
+  kept audio is only in the vault, with its transcript.
 
 ### Speech and organizers
 
@@ -603,16 +656,16 @@ and control, and `phonememory://capture?mode=later`.
   - **What shows:** the notification text is the reminder's title. iOS's Show
     Previews setting decides whether it appears on the Lock Screen.
   - **Permission:** iOS can ask only while the app is on screen. It asks right
-    after a reminder captured in the app, or the next time Phone Memory opens
+    after a reminder captured in the app, or the next time Companion opens
     after one captured from the Lock Screen, a control or Siri; until then the
-    Live Activity says "Open Phone Memory once to allow reminder alerts". When
+    Live Activity says "Open Companion once to allow reminder alerts". When
     notifications are off, the card says so.
   - **Time Sensitive.** The user asked for each reminder at its time, so its
     notification is Time Sensitive: iOS delivers it at once rather than in the
     scheduled summary, also during a Focus that allows Time Sensitive
     notifications (the default), and keeps it on the Lock Screen for an hour.
     No other notification is Time Sensitive. When Time Sensitive is off for
-    Phone Memory (Settings › Apps › Phone Memory › Notifications), iOS delivers
+    Companion (Settings › Apps › Companion › Notifications), iOS delivers
     reminders like other notifications. The app schedules them the same way
     either way, and Capture settings says which applies. Reminders still
     pending from an earlier build are replaced the next time the app
@@ -651,9 +704,9 @@ unlock or a notification.
 
 | Where | What |
 | --- | --- |
-| **Action button** | Settings › Action Button › **Controls** › **Capture thought** (or **Add to Later stack**); or › **Shortcut** › a Phone Memory shortcut. Press to start; press again to stop. |
+| **Action button** | Settings › Action Button › **Controls** › **Capture thought** (or **Add to Later stack**); or › **Shortcut** › a Companion shortcut. Press to start; press again to stop. |
 | **Control Center and Lock Screen controls** | **Capture thought** and **Add to Later stack** (`ControlWidget`); while listening they read **Stop & organize**. |
-| **Siri, Spotlight and Shortcuts** | The App Shortcuts **Capture a thought**, **Add to my Later stack** and **Show my Later stack**, with phrases such as "Capture a thought in Phone Memory", "Add this to my stack in Phone Memory" and "What's in my Later stack in Phone Memory". They need no Siri entitlement. |
+| **Siri, Spotlight and Shortcuts** | The App Shortcuts **Capture a thought**, **Add to my Later stack** and **Show my Later stack**, with phrases such as "Capture a thought in Companion", "Add this to my stack in Companion" and "What's in my Later stack in Companion" (the phrases use the app's name). They need no Siri entitlement. App Intent titles and descriptions never say "iPhone", which App Store Connect rejects (ITMS-90626). |
 | **Home Screen widget** | Small: a capture button and the Later count. Medium: also **Add to Later** and the Later, open task and due-today counts. |
 | **Lock Screen widgets** | Circular, rectangular and inline. The circular and rectangular widgets open the app straight into listening; the inline widget opens the Later stack. Counts show once the app has read the organized items while unlocked. |
 | **Live Activity** | Lock Screen and Dynamic Island while capturing, with **Stop**. Afterwards it shows what was heard and where it went, for 60 seconds. |
@@ -664,12 +717,23 @@ unlock or a notification.
   (`.background`) and bring it forward only when iOS requires it, for example
   for the first microphone prompt; on iOS 18 they ask the user to open the app
   for that instead.
+- Speak's audio session (`.playAndRecord`, measurement mode) mixes with other
+  audio: iOS refuses to activate a session that would interrupt other audio
+  for an app that isn't on screen ("Session activation failed"), which is
+  where these intents start. If activation still fails while the app is off
+  screen, the capture doesn't fail: the intent brings the app forward on iOS 26
+  and starts again there ("iOS didn't let Companion start the microphone in
+  the background."), or, on iOS 18, asks the user to open it and tap the
+  microphone. The Live Activity it showed is ended, and no capture exists for
+  a Stop to reach. The Recorder keeps its non-mixable `.record` session: it
+  starts only from its review in the app, and its lock-screen Pause and Stop
+  (Now Playing) need a session that doesn't mix.
 - iOS lets an app in the background or behind the Lock Screen start a Live
   Activity only from a `LiveActivityIntent`, and it ends an
   `AudioRecordingIntent` that records without a Live Activity. So the Live
-  Activity starts before the microphone. If Live Activities are off for Phone
-  Memory, these intents don't record; they say so and point to the microphone
-  in the app, which still works.
+  Activity starts before the microphone. If Live Activities are off for
+  Companion, these intents don't record; they say so and point to the
+  microphone in the app, which still works.
 - A Home Screen button or control binds its action when rendered: **Capture**
   and **Add to Later** only start; **Stop** only stops the identified capture.
   The Live Activity's Stop is bound to the same capture. A delayed or repeated
@@ -706,7 +770,8 @@ is closed before unlock:
 
 1. **Listening starts** in the app's process without unlocking: the haptic, the
    microphone indicator and the Live Activity.
-2. **Checkpoints.** What was heard so far is sealed to the vault's public key
+2. **Checkpoints.** What was heard so far (and, when Keep audio keeps it, the
+   compressed audio heard so far) is sealed to the vault's public key
    every 4 seconds and staged under Complete Unless Open (class B). Each
    checkpoint is numbered. At the merge, a staged copy replaces the vault's copy
    only if it is newer: a later checkpoint, or the finished transcript in place
@@ -733,6 +798,9 @@ is closed before unlock:
 5. **Staging.** The organized result is sealed to the vault's public key and
    staged (`sealed-while-locked/<id>.sealed`, class B). A content-free entry
    joins the pending queue (Complete Until First User Authentication, class C).
+   The finished transcript is staged sealed with its compressed audio; nothing
+   is written to the vault's audio until the unlock-time merge, which stores it
+   under Complete Protection with the vault key.
 6. **Confirmation.** The Live Activity shows what was heard (up to 160
    characters) and each item with where it will go, for example "Call mom ·
    Reminder · tomorrow 6:00 PM". It reads "Filed. Moves into your lists when you
@@ -742,7 +810,7 @@ is closed before unlock:
    The request continues with the usual reminder ownership checks; neither
    the filed result nor the next capture waits for its reply.
    This content on the Lock Screen is at the owner's request; turning
-   off Live Activities for Phone Memory hides it.
+   off Live Activities for Companion hides it.
 7. **Filing at unlock.** At the next unlocked launch or foregrounding, the
    staged result is filed with the same item ids, so its reminders aren't
    scheduled twice. If unlock occurs while Stop still owns that capture, the
@@ -805,6 +873,20 @@ scheduled then.
   Stops, genuine Starts in both modes and capture shortcuts exercise the same
   production intent dispatch. These tests do not exercise WidgetKit rendering,
   OS delivery of a cached button or the physical Action button.
+  Kept audio (build 3, iPhone 17 Pro Simulator, iOS 27.2): the DEBUG file
+  source feeds a synthetic tone through the capture relay, which encodes
+  playable AAC only when audio is kept; captures filed under each Keep audio
+  choice keep it for 7 days, 30 days, until deleted or not at all, each filed
+  once; a capture finished while locked keeps its sealed audio after unlock,
+  and Delete Audio keeps its words and citations; a capture recovered after
+  the app closed keeps the audio heard so far. A stand-in audio session that
+  refuses to start, as iOS did from the background before Speak's session
+  mixed, makes a start from an intent return "open the app" with no capture
+  and its Live Activity ended, while the same refusal in the app is reported.
+  MemoryCore tests cover expiry (never played once expired, deleted at the
+  next load), re-dating and Don't keep, Delete Audio surviving a later copy,
+  and audio sealed while locked. None of this uses the microphone, and none of
+  it shows that iOS on a device now accepts the background start.
   A UI test tour drives
   every screen, the widget and control galleries, Spotlight, a simulated locked
   capture and a kill before unlock. It also presses the **Capture thought**
@@ -814,8 +896,8 @@ scheduled then.
   and, through DEBUG-only launch arguments, that a microphone change stops and
   files a capture and that a speech engine starting too late can't stop the
   next capture. A reminder that comes due on the Simulator's Lock Screen is
-  shown as Time Sensitive; after Time Sensitive is switched off for Phone
-  Memory in Settings, Capture settings says so and the next reminder is shown
+  shown as Time Sensitive; after Time Sensitive is switched off for the app
+  in Settings, Capture settings says so and the next reminder is shown
   as an ordinary notification.
 - **Speech input.** The Simulator can't run Apple's on-device speech models,
   so a DEBUG-only launch argument replays transcripts produced on the Mac host
@@ -837,9 +919,14 @@ separately in the app-hosted filer tests. This is not a hardware lock test.
 
 - the Action button, and the Lock Screen control on a really locked iPhone
   (Data Protection on, Face ID not yet passed) through a background
-  `AudioRecordingIntent`;
+  `AudioRecordingIntent`, including that the mixable session now starts from
+  the background (TestFlight build 2 failed there with "Session activation
+  failed") and, if iOS still refuses, that the shortcut opens the app and
+  listens;
 - the real microphone and speech-recognition prompts, and a real microphone
   change (a wired or Bluetooth headset) during a capture;
+- playback of kept capture audio through the speaker and headphones, and with
+  other audio playing;
 - haptics and the Dynamic Island;
 - notification delivery while locked, and Time Sensitive reminders coming
   through a Focus and the scheduled summary;
@@ -1417,7 +1504,11 @@ a desktop or iOS build. Use synthetic or expressly consented fixtures only.
   the citation shows **audio expired**; search coverage totals are unchanged.
   With the buffer off, no
   audio remains once transcripts are sealed. Shortening the period expires
-  older audio; the storage estimate appears before enabling the buffer.
+  older audio; the storage estimate appears before enabling the buffer. On
+  iPhone, a Speak capture's audio plays from its card and Notebook entry under
+  each Keep audio choice, is gone once its 7 or 30 days pass (or at once with
+  Don't keep, after confirmation), and Delete Audio leaves its transcript and
+  filed items citing it.
 - [ ] **Overnight transcription:** Queue two synthetic clips and reboot on
   external power. Before first unlock, neither pending audio nor saved memories
   can be decrypted; ASR does not run. Unlock once, relock and allow a charging

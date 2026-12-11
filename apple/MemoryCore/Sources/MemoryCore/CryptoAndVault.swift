@@ -453,15 +453,18 @@ public final class EncryptedVault: @unchecked Sendable {
     /// Moves copies staged while locked into the journal. A staged copy replaces the vault's copy only when
     /// it is newer: a finished transcript replaces a checkpoint and a later checkpoint an earlier one, but
     /// nothing replaces a finished source or brings back a forgotten one. A newer copy of a checkpoint the
-    /// user corrected keeps the correction (`keepingCorrections`). Staged files are deleted only after the
-    /// journal is written, and an unreadable one is left for a later attempt.
+    /// user corrected keeps the correction (`keepingCorrections`). A spoken capture's audio sealed with its
+    /// copy is stored as `captureAudio` says. Staged files are deleted only after the journal is written,
+    /// and an unreadable one is left for a later attempt.
     private func mergeStagedLockedOutputsLocked(vaultKey: Data) throws {
         guard let privKey = try keyStore.loadKey(account: hybridPrivAccount, tier: .vaultUnlockedOnly) else { return }
         let files = ((try? FileManager.default.contentsOfDirectory(at: stagedDir, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "stage" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !files.isEmpty else { return }
+        let nowMs = Self.nowMs()
         var merged: [URL] = []
+        var withoutAudio: [UUID] = []
         var changed = false
         for file in files {
             guard let raw = try? Data(contentsOf: file),
@@ -472,11 +475,15 @@ public final class EncryptedVault: @unchecked Sendable {
             let id = staged.source.id
             guard !forgottenIds.contains(id) else { continue }
             guard let current = sourcesMap[id] else {
-                if let playback = staged.playback, let chunk = staged.source.retainedAudio.first,
-                   chunk.availability(at: Int64(Date().timeIntervalSince1970 * 1000)) == .available {
-                    try writeRetainedAudio(sourceId: id, sequence: chunk.sequence, audioBytes: playback, vaultKey: vaultKey)
+                if staged.source.origin == .quickCapture {
+                    sourcesMap[id] = mergeCaptureAudioLocked(into: staged.source, previous: nil, staged: staged, nowMs: nowMs, vaultKey: vaultKey)
+                } else {
+                    if let playback = staged.playback, let chunk = staged.source.retainedAudio.first,
+                       chunk.availability(at: nowMs) == .available {
+                        try writeRetainedAudio(sourceId: id, sequence: chunk.sequence, audioBytes: playback, vaultKey: vaultKey)
+                    }
+                    sourcesMap[id] = staged.source
                 }
-                sourcesMap[id] = staged.source
                 checkpointCopies[id] = staged.checkpoint
                 changed = true
                 continue
@@ -495,7 +502,11 @@ public final class EncryptedVault: @unchecked Sendable {
                     && current.segments.contains { $0.provenance == .userCorrected }
             }
             guard isNewer else { continue }
-            let next = Self.keepingCorrections(of: current, heard: staged.source)
+            var next = Self.keepingCorrections(of: current, heard: staged.source)
+            if current.origin == .quickCapture {
+                next = mergeCaptureAudioLocked(into: next, previous: current, staged: staged, nowMs: nowMs, vaultKey: vaultKey)
+                if !next.retainedAudio.contains(where: { $0.state == .available }) { withoutAudio.append(id) }
+            }
             guard next != current || checkpointCopies[id] != staged.checkpoint else { continue }
             sourcesMap[id] = next
             checkpointCopies[id] = staged.checkpoint
@@ -504,9 +515,28 @@ public final class EncryptedVault: @unchecked Sendable {
         if changed {
             try persistJournalLocked(vaultKey: vaultKey)
         }
+        for id in withoutAudio {
+            deleteAudioFilesLocked(for: id)
+        }
         for file in merged {
             try? FileManager.default.removeItem(at: file)
         }
+    }
+
+    /// `merged` with the audio `captureAudio` keeps for it, its bytes written to the retained-audio folder.
+    /// If they can't be written, the copy keeps the audio the vault already had, so the words still merge.
+    private func mergeCaptureAudioLocked(into merged: Source, previous: Source?, staged: StagedSource, nowMs: Int64, vaultKey: Data) -> Source {
+        var result = merged
+        let audio = Self.captureAudio(previous: previous, incoming: staged.source, hasPlayback: staged.playback != nil, nowMs: nowMs)
+        result.retainedAudio = audio.chunks
+        if audio.writeBytes, let playback = staged.playback, let chunk = audio.chunks.first {
+            do {
+                try writeRetainedAudio(sourceId: merged.id, sequence: chunk.sequence, audioBytes: playback, vaultKey: vaultKey)
+            } catch {
+                result.retainedAudio = previous?.retainedAudio ?? []
+            }
+        }
+        return result
     }
 
     /// A copy staged by a build that didn't record whether it was a checkpoint or the finished
@@ -682,9 +712,10 @@ public final class EncryptedVault: @unchecked Sendable {
 
     /// Saves the finished transcript of a spoken thought and returns the copy now in the vault. A
     /// correction the user made to its checkpoint in the Notebook while it was still being spoken is
-    /// kept (`keepingCorrections`). A forgotten thought is never saved.
+    /// kept (`keepingCorrections`). A forgotten thought is never saved. `playback` is the compressed
+    /// audio its `retainedAudio` describes (see `captureAudio` for which audio the saved copy keeps).
     @discardableResult
-    public func saveFinishedCapture(_ source: Source) throws -> Source {
+    public func saveFinishedCapture(_ source: Source, playback: Data? = nil) throws -> Source {
         lockQueue.lock()
         defer { lockQueue.unlock() }
         guard isOpenState else { throw VaultError.locked }
@@ -694,7 +725,20 @@ public final class EncryptedVault: @unchecked Sendable {
         let vaultKey = try ensureVaultKeyUnlocked()
         let previous = sourcesMap[source.id]
         let previousCheckpoint = checkpointCopies[source.id]
-        let saved = previous.map { Self.keepingCorrections(of: $0, heard: source) } ?? source
+        var saved = previous.map { Self.keepingCorrections(of: $0, heard: source) } ?? source
+        let audio = Self.captureAudio(previous: previous, incoming: source, hasPlayback: playback != nil, nowMs: Self.nowMs())
+        saved.retainedAudio = audio.chunks
+        let previousHadAudio = previous?.retainedAudio.contains { $0.state == .available } == true
+        var wroteAudio = false
+        if audio.writeBytes, let playback, let chunk = audio.chunks.first {
+            do {
+                try writeRetainedAudio(sourceId: source.id, sequence: chunk.sequence, audioBytes: playback, vaultKey: vaultKey)
+                wroteAudio = true
+            } catch {
+                // The transcript matters more than its audio: it is saved without it.
+                saved.retainedAudio = []
+            }
+        }
         sourcesMap[source.id] = saved
         checkpointCopies.removeValue(forKey: source.id)
         do {
@@ -702,9 +746,40 @@ public final class EncryptedVault: @unchecked Sendable {
         } catch {
             sourcesMap[source.id] = previous
             checkpointCopies[source.id] = previousCheckpoint
+            if wroteAudio && !previousHadAudio { deleteAudioFilesLocked(for: source.id) }
             throw error
         }
+        if !saved.retainedAudio.contains(where: { $0.state == .available }) {
+            deleteAudioFilesLocked(for: source.id)
+        }
         return saved
+    }
+
+    /// Which playback copy a newer copy of a spoken capture keeps (spec: Spoken capture). Audio comes only
+    /// with the copy that carries its bytes, so a copy without them keeps none. Audio the user deleted,
+    /// or that expired, is never brought back by a later copy (a later checkpoint or the finished capture).
+    static func captureAudio(
+        previous: Source?,
+        incoming: Source,
+        hasPlayback: Bool,
+        nowMs: Int64
+    ) -> (chunks: [RetainedAudioChunk], writeBytes: Bool) {
+        if let previous, previous.retainedAudio.contains(where: { [.deleted, .expired].contains($0.availability(at: nowMs)) }) {
+            return (previous.retainedAudio, false)
+        }
+        guard hasPlayback, !incoming.retainedAudio.isEmpty else { return ([], false) }
+        guard incoming.retainedAudio.allSatisfy({ $0.availability(at: nowMs) == .available }) else {
+            return (incoming.retainedAudio.map { chunk in
+                var expired = chunk
+                expired.state = .expired
+                return expired
+            }, false)
+        }
+        return (incoming.retainedAudio, true)
+    }
+
+    private static func nowMs() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
     }
 
     @discardableResult
@@ -809,36 +884,57 @@ public final class EncryptedVault: @unchecked Sendable {
         return try AesGcmBox.open(raw, keyData: vaultKey, aad: aad)
     }
 
-    /// Purges expired Companion rolling-buffer audio files and updates chunk states to `.expired`.
+    /// Purges expired retained audio (Companion's rolling buffer, Speak's kept audio) and marks it `.expired`.
     @discardableResult
     public func enforceRollingBufferExpiry(nowMs: Int64) throws -> Int {
+        try enforceAudioRetention(nowMs: nowMs, quickCapture: nil)
+    }
+
+    /// Applies Speak's Keep audio choice (`quickCapture`; nil leaves capture audio dated as it is) to every
+    /// spoken capture's audio: it is re-dated from when the capture ended, or deleted for "Don't keep".
+    /// Then any retained audio past its expiry is deleted and marked `.expired`, so it is never played.
+    /// The audio files go before the journal is written. Returns how many chunks lost their audio.
+    @discardableResult
+    public func enforceAudioRetention(nowMs: Int64, quickCapture: QuickCaptureAudioRetention?) throws -> Int {
         lockQueue.lock()
         defer { lockQueue.unlock() }
         guard isOpenState else { throw VaultError.locked }
         let vaultKey = try ensureVaultKeyUnlocked()
         var purged = 0
+        var changed = false
         for (id, var src) in sourcesMap {
             var modified = false
-            for idx in src.retainedAudio.indices {
-                let chunk = src.retainedAudio[idx]
-                if chunk.retention == .companionRolling,
-                   chunk.state == .available,
-                   let exp = chunk.expiresAtMs,
-                   nowMs >= exp {
+            for idx in src.retainedAudio.indices where src.retainedAudio[idx].state == .available {
+                var chunk = src.retainedAudio[idx]
+                if chunk.retention == .quickCaptureKept, let quickCapture {
+                    if quickCapture.keepsAudio {
+                        chunk.expiresAtMs = quickCapture.expiresAtMs(capturedAtMs: chunk.capturedAtMs)
+                    } else {
+                        chunk.state = .deleted
+                        chunk.bytes = 0
+                    }
+                }
+                if chunk.state == .available, let exp = chunk.expiresAtMs, nowMs >= exp {
+                    chunk.state = .expired
+                }
+                if chunk.state != .available {
                     let target = audioDir
                         .appendingPathComponent(id.uuidString, isDirectory: true)
                         .appendingPathComponent("chunk-\(chunk.sequence).m4a.enc")
                     try? FileManager.default.removeItem(at: target)
-                    src.retainedAudio[idx].state = .expired
-                    modified = true
                     purged += 1
+                }
+                if chunk != src.retainedAudio[idx] {
+                    src.retainedAudio[idx] = chunk
+                    modified = true
                 }
             }
             if modified {
                 sourcesMap[id] = src
+                changed = true
             }
         }
-        if purged > 0 {
+        if changed {
             try persistJournalLocked(vaultKey: vaultKey)
         }
         return purged

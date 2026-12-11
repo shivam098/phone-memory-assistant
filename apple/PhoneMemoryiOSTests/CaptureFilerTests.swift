@@ -1,5 +1,6 @@
 import AVFoundation
 import MemoryCore
+import Speech
 import UserNotifications
 import XCTest
 @testable import PhoneMemoryiOS
@@ -356,7 +357,7 @@ final class CaptureFilerTests: XCTestCase {
         let result = await app.filer.save(source: source, record: record, language: .englishIndia)
         guard case .filedWhileLocked(_, .needsPermission) = result else { return XCTFail("expected sealed, without alerts") }
         let shown = QuickCaptureCoordinator.presentation(of: result, heard: source.segments[0].text, store: app.store)
-        XCTAssertEqual(shown.outcome.note, "Moves into your lists when you unlock. Open Phone Memory once to allow reminder alerts.")
+        XCTAssertEqual(shown.outcome.note, "Moves into your lists when you unlock. Open Companion once to allow reminder alerts.")
         XCTAssertTrue(h.center.added.isEmpty)
         XCTAssertEqual(h.center.authorizationRequests, 0)
     }
@@ -825,6 +826,127 @@ final class CaptureFilerTests: XCTestCase {
         h.assertOnlyAlerts(items)
     }
 
+    // MARK: - Kept audio
+
+    func testCapturesKeepTheirAudioAsKeepAudioSays() async throws {
+        let h = harness!
+        let app = try h.launch()
+        // The DEBUG file source stands in for the microphone, feeding a capture's relay as it would.
+        let kept = CaptureAudioRelay(keepsAudio: true)
+        let notKept = CaptureAudioRelay(keepsAudio: false)
+        let tone = DebugFileAudioSource(url: try h.syntheticWav(seconds: 1))
+        await withCheckedContinuation { (ended: CheckedContinuation<Void, Never>) in
+            do {
+                try tone.start(onBuffer: { kept.receive($0); notKept.receive($0) }, onEnd: { ended.resume() }, onInterrupted: { _ in })
+            } catch {
+                XCTFail("\(error)")
+                ended.resume()
+            }
+        }
+        XCTAssertNotNil(kept.playbackSoFar(), "a checkpoint can carry the audio heard so far")
+        let audio = try XCTUnwrap(kept.close())
+        XCTAssertNil(notKept.close(), "nothing is encoded when audio isn't kept")
+        XCTAssertGreaterThan(try AVAudioPlayer(data: audio).duration, 1, "the tone and its lead-in, playable")
+
+        let day: Int64 = 24 * 3_600_000
+        let choices: [(QuickCaptureAudioRetention, Int64?)] = [(.days7, 7 * day), (.days30, 30 * day), (.untilDeleted, nil), (.off, nil)]
+        for (retention, keptFor) in choices {
+            app.filer.settings.audioRetention = retention
+            let (spoken, record) = h.capture("Buy milk")
+            let result = await app.filer.save(source: spoken, record: record, language: .englishIndia, audio: audio)
+            guard case .filed = result else { return XCTFail("\(retention): expected a filing, got \(result)") }
+            XCTAssertEqual(app.store.captures.filter { $0.sourceId == spoken.id }.count, 1, "filed once")
+            let saved = try XCTUnwrap(app.workspace.sources.first { $0.id == spoken.id })
+            XCTAssertEqual(saved.segments.map(\.text), ["Buy milk"])
+            if retention.keepsAudio {
+                let chunk = try XCTUnwrap(saved.retainedAudio.first, "\(retention)")
+                XCTAssertEqual(chunk.state, .available)
+                XCTAssertEqual(chunk.expiresAtMs, keptFor.map { chunk.capturedAtMs + $0 }, "\(retention)")
+                XCTAssertEqual(try app.workspace.vault.decryptRetainedAudioInMemory(sourceId: spoken.id, sequence: 1), audio)
+            } else {
+                XCTAssertEqual(saved.retainedAudio, [], "Don't keep keeps only the transcript")
+                XCTAssertThrowsError(try app.workspace.vault.decryptRetainedAudioInMemory(sourceId: spoken.id, sequence: 1))
+            }
+        }
+    }
+
+    func testAudioOfACaptureFinishedWhileLockedIsKeptAndDeleteAudioKeepsItsWords() async throws {
+        let h = harness!
+        let app = try h.launch()
+        let audio = try h.encodedTone()
+        let (source, record) = h.capture("Remind me to call Dan tomorrow at 5 pm")
+        h.lock(app)
+        let result = await app.filer.save(source: source, record: record, language: .englishIndia, audio: audio)
+        guard case .filedWhileLocked(let sealed, .scheduled(1)) = result else { return XCTFail("expected it filed while locked, got \(result)") }
+
+        h.unlock(app)
+        await app.filer.processPending()
+        XCTAssertEqual(app.store.captures.filter { $0.sourceId == source.id }.map(\.itemIds), [sealed.items.map(\.id)], "filed once, as sealed")
+        let saved = try XCTUnwrap(app.workspace.sources.first { $0.id == source.id })
+        XCTAssertEqual(saved.retainedAudio.first?.state, .available)
+        XCTAssertEqual(try app.workspace.vault.decryptRetainedAudioInMemory(sourceId: source.id, sequence: 1), audio)
+
+        try app.workspace.deleteAudioOnly(sourceId: source.id)
+        let words = try XCTUnwrap(app.workspace.sources.first { $0.id == source.id })
+        XCTAssertEqual(words.retainedAudio.first?.state, .deleted)
+        XCTAssertEqual(words.segments, saved.segments)
+        let item = try XCTUnwrap(app.store.items(forCapture: record.id).first)
+        try assertCites(item, "Dan", segment: source.segments[0].id, in: words)
+        try await h.waitPastReconcile()
+        h.assertOnlyAlerts(sealed.items)
+    }
+
+    func testCaptureRecoveredAfterTheAppClosedKeepsTheAudioHeardSoFar() async throws {
+        let h = harness!
+        var app = try h.launch()
+        let audio = try h.encodedTone()
+        let (checkpoint, record) = h.capture("Remind me to call Dan tomorrow at 5 pm")
+        app.filer.beginCapture(sourceId: checkpoint.id)
+        app.filer.checkpoint(source: checkpoint, record: record, audio: audio)
+
+        // Closed before Stop; the next launch files what was heard.
+        app = try h.launch()
+        await app.filer.processPending()
+        let card = try XCTUnwrap(app.store.captures.first { $0.sourceId == checkpoint.id })
+        XCTAssertTrue(card.recoveredAfterInterruption)
+        XCTAssertEqual(try app.workspace.vault.decryptRetainedAudioInMemory(sourceId: checkpoint.id, sequence: 1), audio)
+    }
+
+    // MARK: - Starting from the background
+
+    func testBackgroundStartThatIOSRefusesOpensTheAppInsteadOfFailing() async throws {
+        let h = harness!
+        let app = try h.launch()
+        app.filer.settings.haptics = false
+        let access = RefusingAudioAccess()
+        let liveActivity = CaptureLiveActivityController()
+        let capture = QuickCaptureCoordinator(
+            filer: app.filer,
+            settings: app.filer.settings,
+            liveActivity: liveActivity,
+            isRecorderBusy: { false },
+            audio: access
+        )
+
+        // The Action button, a control, Siri or Shortcuts, with the app off screen.
+        let result = await capture.start(mode: .organize, trigger: CaptureTriggerLabel.shortcut, canPrompt: false)
+        XCTAssertEqual(result, .needsForeground(QuickCaptureCoordinator.openToListen), "the intent opens the app and starts there")
+        XCTAssertEqual(access.activations, 1)
+        XCTAssertEqual(capture.phase, .idle)
+        XCTAssertNil(capture.activeCaptureID, "no capture a Stop could reach")
+        XCTAssertNil(capture.banner)
+        XCTAssertFalse(liveActivity.isRunning)
+        XCTAssertNil(app.filer.inFlightSourceId)
+        XCTAssertTrue(app.queue.all().isEmpty, "nothing to file")
+
+        // On screen, the same refusal is reported rather than sent elsewhere.
+        let inApp = await capture.start(mode: .organize, trigger: CaptureTriggerLabel.app, canPrompt: true)
+        guard case .failed(let why) = inApp else { return XCTFail("expected a failure, got \(inApp)") }
+        XCTAssertTrue(why.hasPrefix("Couldn't start the microphone"), why)
+        XCTAssertEqual(access.activations, 2)
+        XCTAssertEqual(capture.phase, .idle)
+    }
+
     /// The item is a reminder whose title has `word` and whose citation is those words in `segment` of
     /// the transcript as it is now.
     private func assertCites(_ item: OrganizedItem, _ word: String, segment: UUID, in source: Source, line: UInt = #line) throws {
@@ -840,6 +962,36 @@ final class CaptureFilerTests: XCTestCase {
 }
 
 // MARK: - Test doubles
+
+/// Microphone and speech already allowed, but iOS refuses to start the session, as it did from the
+/// background while Speak's session couldn't mix with other audio. Nothing is ever prompted or opened.
+@MainActor
+private final class RefusingAudioAccess: CaptureAudioAccess {
+    private(set) var activations = 0
+    var recordPermission: AVAudioApplication.recordPermission { .granted }
+    var speechAuthorization: SFSpeechRecognizerAuthorizationStatus { .authorized }
+
+    func requestRecordPermission() async -> Bool {
+        XCTFail("No microphone prompt")
+        return false
+    }
+
+    func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        XCTFail("No speech prompt")
+        return .denied
+    }
+
+    func activateSession() throws {
+        activations += 1
+        throw NSError(
+            domain: NSOSStatusErrorDomain,
+            code: AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue,
+            userInfo: [NSLocalizedDescriptionKey: "Session activation failed"]
+        )
+    }
+
+    func deactivateSession() {}
+}
 
 @MainActor
 private final class NotificationPause {
@@ -1138,6 +1290,29 @@ private final class Harness {
             mode: record.mode,
             trigger: record.trigger
         )
+    }
+
+    /// A synthetic tone as a WAV file, for the DEBUG file source that stands in for the microphone.
+    func syntheticWav(seconds: Double) throws -> URL {
+        let url = base.appendingPathComponent("tone-\(UUID().uuidString).wav")
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false))
+        let frames = AVAudioFrameCount(seconds * 16_000)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+        for i in 0..<Int(frames) {
+            samples[i] = Float(sin(2 * .pi * 440 * Double(i) / 16_000) * 0.25)
+        }
+        let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        try file.write(from: buffer)
+        return url
+    }
+
+    /// Half a second of synthetic tone, compressed as Speak keeps a capture's audio.
+    func encodedTone() throws -> Data {
+        let writer = try InMemoryAacCaptureWriter()
+        writer.appendMono16kSamples((0..<8_000).map { Float(sin(2 * .pi * 330 * Double($0) / 16_000) * 0.25) })
+        return writer.flushAndReset()
     }
 
     /// A staged copy of later words that can't be opened, so it is never merged.

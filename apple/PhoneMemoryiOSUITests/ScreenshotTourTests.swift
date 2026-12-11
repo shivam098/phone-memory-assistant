@@ -296,12 +296,12 @@ final class ScreenshotTourTests: XCTestCase {
         let search = springboard.searchFields.firstMatch
         if search.waitForExistence(timeout: 5) {
             search.tap()
-            search.typeText("Phone Memory")
+            search.typeText("Companion")
             sleep(2)
             snap("20-widget-search")
-            let result = springboard.cells.containing(NSPredicate(format: "label CONTAINS 'Phone Memory'")).firstMatch
-            let fallback = springboard.staticTexts["Phone Memory"].firstMatch
-            XCTAssertTrue(result.exists || fallback.exists, "Phone Memory isn't in the widget gallery")
+            let result = springboard.cells.containing(NSPredicate(format: "label CONTAINS 'Companion'")).firstMatch
+            let fallback = springboard.staticTexts["Companion"].firstMatch
+            XCTAssertTrue(result.exists || fallback.exists, "Companion isn't in the widget gallery")
             if result.exists {
                 result.tap()
             } else if fallback.exists {
@@ -338,7 +338,7 @@ final class ScreenshotTourTests: XCTestCase {
         let search = springboard.searchFields["Search Controls"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5), "The controls gallery didn't open")
         search.tap()
-        search.typeText("Phone Memory")
+        search.typeText("Companion")
         sleep(2)
         let capture = springboard.buttons["dev.phonememory.ios.control.capture"].firstMatch
         XCTAssertTrue(capture.waitForExistence(timeout: 5), "'Capture thought' isn't in the controls gallery")
@@ -373,8 +373,8 @@ final class ScreenshotTourTests: XCTestCase {
             let library = shortcuts.navigationBars.buttons["Library"].firstMatch
             if library.exists && library.isHittable { library.tap() }
             saveHierarchy(shortcuts, "42a-shortcuts-library")
-            let collection = shortcuts.buttons["Phone Memory"]
-            guard collection.waitForExistence(timeout: 10) else { return XCTFail("Phone Memory is missing from Library > Apps") }
+            let collection = shortcuts.buttons["Companion"]
+            guard collection.waitForExistence(timeout: 10) else { return XCTFail("Companion is missing from Library > Apps") }
             collection.tap()
         }
         for title in ["Capture a thought", "Add to Later stack", "Show Later stack"] {
@@ -385,7 +385,7 @@ final class ScreenshotTourTests: XCTestCase {
         let show = shortcuts.otherElements["Show Later stack"].buttons.firstMatch
         guard show.exists else { return XCTFail("The Show Later stack action has no run button") }
         show.tap()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "The shortcut didn't open Phone Memory")
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "The shortcut didn't open Companion")
         XCTAssertTrue(app.textFields["Add to Later stack"].waitForExistence(timeout: 10),
                       "The shortcut didn't navigate to the Later stack")
     }
@@ -396,7 +396,7 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(app.buttons["captureButton"].waitForExistence(timeout: 20))
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let spotlight = XCUIApplication(bundleIdentifier: "com.apple.Spotlight")
-        for (query, name) in [("Phone Memory", "40-spotlight-app-shortcuts"), ("Later stack", "41-spotlight-later-stack")] {
+        for (query, name) in [("Companion", "40-spotlight-app-shortcuts"), ("Later stack", "41-spotlight-later-stack")] {
             XCUIDevice.shared.press(.home)
             sleep(2)
             let from = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
@@ -439,7 +439,7 @@ final class ScreenshotTourTests: XCTestCase {
         snap("50-capture-button-result")
 
         XCUIDevice.shared.system.open(URL(string: "phonememory://capture?mode=later")!)
-        // iOS may confirm "Open in Phone Memory?" first; the clip is short, so poll for either.
+        // iOS may confirm "Open in Companion?" first; the clip is short, so poll for either.
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let open = springboard.buttons["Open"].firstMatch
         let listening = app.descendants(matching: .any)["captureStatusListening"]
@@ -728,7 +728,7 @@ final class ScreenshotTourTests: XCTestCase {
     }
 
     /// Reminders are Time Sensitive (spec: Items and reminders). One that comes due on the Lock Screen is shown
-    /// as Time Sensitive. After Time Sensitive is switched off for Phone Memory in Settings, Capture settings
+    /// as Time Sensitive. After Time Sensitive is switched off for Companion in Settings, Capture settings
     /// says so and the next reminder is shown as an ordinary notification; the switch is turned back on at the
     /// end. This is how the Simulator presents them; a Focus, the scheduled summary and a really locked iPhone
     /// need a device. Run with PM_ORGANIZER=rulesOnly and two "in 1 minute" reminders in PM_AUDIO_FILES.
@@ -806,7 +806,7 @@ final class ScreenshotTourTests: XCTestCase {
         return arrived ? alert : nil
     }
 
-    /// Settings › Apps › Phone Memory › Notifications › Time Sensitive Notifications. Returns whether the switch
+    /// Settings › Apps › Companion › Notifications › Time Sensitive Notifications. Returns whether the switch
     /// ended up `on`.
     private func setTimeSensitive(_ on: Bool, snapName: String) -> Bool {
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
@@ -826,7 +826,7 @@ final class ScreenshotTourTests: XCTestCase {
                 return false
             }
             apps.tap()
-            let phoneMemory = settings.buttons.matching(NSPredicate(format: "label CONTAINS 'Phone Memory'")).firstMatch
+            let phoneMemory = settings.buttons.matching(NSPredicate(format: "label CONTAINS 'Companion'")).firstMatch
             _ = phoneMemory.waitForExistence(timeout: 5)
             for _ in 0..<8 where !(phoneMemory.exists && phoneMemory.isHittable) {
                 settings.swipeUp()

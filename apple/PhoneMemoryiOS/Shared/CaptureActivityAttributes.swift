@@ -57,7 +57,7 @@ struct CaptureActivityAttributes: ActivityAttributes, Sendable {
         }
     }
 
-    /// "Phone Memory", or "Later stack" when everything said goes to the Later stack.
+    /// "Companion", or "Later stack" when everything said goes to the Later stack.
     var modeLabel: String
     var captureID: UUID?
 }

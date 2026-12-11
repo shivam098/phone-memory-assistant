@@ -51,10 +51,10 @@ targets:
       path: PhoneMemoryiOS/Info.plist
       properties:
         CFBundleDevelopmentRegion: $(DEVELOPMENT_LANGUAGE)
-        CFBundleDisplayName: Phone Memory
+        CFBundleDisplayName: Companion
         PhoneMemoryPrivacyPolicyURL: https://shivam098.github.io/phone-memory-assistant/privacy/
         CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "2"
+        CFBundleVersion: "3"
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIApplicationSceneManifest:
@@ -65,7 +65,7 @@ targets:
           - CFBundleURLName: dev.phonememory.ios
             CFBundleURLSchemes:
               - phonememory
-        NSMicrophoneUsageDescription: Speak uses the microphone for a thought you start in the app or from a control, widget, Siri or the Action button. Recorder can continue through screen lock after you confirm everyone agrees. Microphone permission alone never starts a recording.
+        NSMicrophoneUsageDescription: Speak uses the microphone for a thought you start in the app or from a control, widget, Siri or the Action button, and keeps its audio encrypted on this iPhone so you can play it back, unless you turn that off in Capture settings. Recorder can continue through screen lock after you confirm everyone agrees. Microphone permission alone never starts a recording.
         NSSpeechRecognitionUsageDescription: Apple speech recognition transcribes spoken thoughts and recordings on this iPhone. Recorder sends audio to your configured provider only if you separately authorize its mode or that recording.
         NSSupportsLiveActivities: true
         UIBackgroundModes:
@@ -112,9 +112,9 @@ targets:
       path: PhoneMemoryWidgets/Info.plist
       properties:
         CFBundleDevelopmentRegion: $(DEVELOPMENT_LANGUAGE)
-        CFBundleDisplayName: Phone Memory
+        CFBundleDisplayName: Companion
         CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "2"
+        CFBundleVersion: "3"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:

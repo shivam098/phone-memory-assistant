@@ -58,7 +58,7 @@ enum CaptureIntentRunner {
                 result = await capture.start(mode: mode, trigger: trigger, canPrompt: true, requiresLiveActivity: true)
             } else {
                 AppServices.shared.router.tab = .speak
-                throw CaptureIntentError(message: "\(why) Open Phone Memory once and tap the microphone to allow it.")
+                throw CaptureIntentError(message: "\(why) Open Companion and tap the microphone.")
             }
         }
         switch result {

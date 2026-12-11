@@ -79,7 +79,7 @@ struct HomeCaptureWidgetView: View {
     private var small: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Phone Memory")
+                Text("Companion")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -170,7 +170,7 @@ struct HomeCaptureWidgetView: View {
     }
 }
 
-/// Lock Screen widgets. Tapping opens Phone Memory straight into listening; for capture without
+/// Lock Screen widgets. Tapping opens Companion straight into listening; for capture without
 /// opening the app, use the Capture thought control instead.
 struct AccessoryCaptureWidget: Widget {
     var body: some WidgetConfiguration {
@@ -179,7 +179,7 @@ struct AccessoryCaptureWidget: Widget {
                 .containerBackground(for: .widget) { Color.clear }
         }
         .configurationDisplayName("Capture a thought")
-        .description("Tap to open Phone Memory listening. Shows your Later count.")
+        .description("Tap to open Companion and start listening. Shows your Later count.")
         .supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }
@@ -203,7 +203,7 @@ struct AccessoryCaptureView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .widgetURL(SharedCaptureState.captureURL)
         case .accessoryInline:
-            Label(entry.snapshot.countsAvailable ? "Later \(entry.snapshot.laterOpen)" : "Phone Memory", systemImage: "tray.full")
+            Label(entry.snapshot.countsAvailable ? "Later \(entry.snapshot.laterOpen)" : "Companion", systemImage: "tray.full")
                 .widgetURL(SharedCaptureState.laterStackURL)
         default:
             ZStack {

@@ -285,6 +285,7 @@ public final class IOSAudioCaptureController: ObservableObject {
 
     private func beginRecording(_ workspace: MemoryWorkspaceModel) {
         do {
+            workspace.stopSourceAudio()
             try activateRecordAudioSession()
             try prepareRecording(workspace) { controller, writer in
                 guard installLockScreenControls(mode: controller.mode) else {
@@ -354,6 +355,7 @@ public final class IOSAudioCaptureController: ObservableObject {
     private func resumeRecording() {
         guard phase == .paused, let controller = sessionController, let writer = aacWriter, let workspace else { return }
         do {
+            workspace.stopSourceAudio()
             try activateRecordAudioSession()
             guard installLockScreenControls(mode: controller.mode) else {
                 clearLockScreenControls()
@@ -425,6 +427,8 @@ public final class IOSAudioCaptureController: ObservableObject {
         aacWriter = nil
     }
 
+    /// Not mixable, unlike Speak's session: the recorder starts only from its review sheet in the app, and
+    /// iOS shows lock-screen Pause and Stop (Now Playing) only for an app whose session doesn't mix.
     private func activateRecordAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
@@ -470,7 +474,8 @@ public final class IOSAudioCaptureController: ObservableObject {
 
     private func updateLockScreenNowPlaying(mode: CaptureMode) {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
-            MPMediaItemPropertyTitle: "Phone Memory — \(mode.label) Recording",
+            MPMediaItemPropertyTitle: "\(mode.label) recording",
+            MPMediaItemPropertyArtist: "Companion",
             MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(elapsedSeconds),
             MPNowPlayingInfoPropertyPlaybackRate: phase == .active ? 1.0 : 0.0
         ]

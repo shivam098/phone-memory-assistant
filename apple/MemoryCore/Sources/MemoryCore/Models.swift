@@ -9,7 +9,8 @@ public enum Origin: String, Codable, CaseIterable, Sendable {
     case transcript = "TRANSCRIPT"
     case listening = "LISTENING"
     case dictaphone = "DICTAPHONE"
-    /// A short spoken thought from Speak-to-organize: one on-device transcript, no retained audio.
+    /// A short spoken thought from Speak-to-organize: one on-device transcript, plus its compressed audio
+    /// for as long as the user's Keep audio choice keeps it (`QuickCaptureAudioRetention`).
     case quickCapture = "QUICK_CAPTURE"
 
     public var label: String {
@@ -100,6 +101,47 @@ public enum AudioInputKind: String, Codable, Sendable {
 public enum AudioRetentionKind: String, Codable, Sendable {
     case dictaphoneKept = "DICTAPHONE_KEPT"
     case companionRolling = "COMPANION_ROLLING"
+    /// A Speak capture's playback copy, kept as `QuickCaptureAudioRetention` says.
+    case quickCaptureKept = "QUICK_CAPTURE_KEPT"
+}
+
+/// How long Speak keeps each capture's compressed, encrypted audio on the device (spec: Spoken capture).
+/// The choice applies to every capture's audio, so changing it re-dates audio already kept: a shorter
+/// period expires older audio and "Don't keep" deletes it. Expiry is counted from when the capture ended.
+public enum QuickCaptureAudioRetention: String, Codable, CaseIterable, Identifiable, Sendable {
+    case days7 = "DAYS_7"
+    case days30 = "DAYS_30"
+    case untilDeleted = "UNTIL_DELETED"
+    case off = "OFF"
+
+    public static let defaultChoice: QuickCaptureAudioRetention = .days30
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .days7: return "7 days"
+        case .days30: return "30 days"
+        case .untilDeleted: return "Until I delete"
+        case .off: return "Don't keep"
+        }
+    }
+
+    public var keepsAudio: Bool { self != .off }
+
+    /// How long audio is kept; nil keeps it until the user deletes it (or doesn't keep it at all).
+    public var durationMs: Int64? {
+        switch self {
+        case .days7: return 7 * 24 * 3_600_000
+        case .days30: return 30 * 24 * 3_600_000
+        case .untilDeleted, .off: return nil
+        }
+    }
+
+    /// When audio of a capture that ended at `capturedAtMs` expires; nil means it doesn't.
+    public func expiresAtMs(capturedAtMs: Int64) -> Int64? {
+        durationMs.map { capturedAtMs + $0 }
+    }
 }
 
 public enum AudioAvailability: String, Codable, Sendable {

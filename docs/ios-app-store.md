@@ -63,9 +63,19 @@ Time Sensitive notifications. An `EXPORT SUCCEEDED` message does not verify them
   invalidate affected grants. Offline Only and clearing the key cancel
   requests and revoke approvals; toggling back does not revive pending sends.
   Cancellation cannot recall bytes already received. Redirects are refused.
-- More → Privacy & data use explains Speak vs Recorder, Lock Screen and
-  notification exposure, protected storage, retention, Forget and provider
-  transfers. This is factual product help, not a publisher’s privacy policy.
+- More → Privacy & data use explains Speak vs Recorder, Speak's kept audio
+  (Keep audio), Lock Screen and notification exposure, protected storage,
+  retention, Forget and provider transfers. This is factual product help, not
+  a publisher’s privacy policy.
+- Speak keeps each capture's compressed audio (AAC, about 28 kbps) for the
+  user's Keep audio choice: 7 days, 30 days (default), Until I delete or Don't
+  keep. It is encrypted with the vault key under Complete Protection, excluded
+  from backup, sealed to the vault's public key while the iPhone is locked, and
+  never transmitted: no upload, analytics or provider request reads it, and
+  Recorder cloud transcription only ever sends Recorder pending audio. Keeping
+  it on the device is not collection in the App Privacy sense, so this change
+  adds nothing to the App Privacy answers; the current "Data Not Collected"
+  label is unaffected by it.
 - In Notebook the user can inspect Intentional (Speak/Dictaphone), Companion,
   or Other sources separately. The Recorder organizer reads only the saved
   transcript on device and creates read-only cited mentions, never reminders
@@ -99,10 +109,32 @@ and installed Simulator plists both contained the URL only in the app, not
 the widget. The macOS compatibility build passed. These checks do not verify
 physical audio, hardware Data Protection, distribution signing or submission.
 
+**Build 3: Companion, kept capture audio and background start (worktree
+based on `efcccd9`).** Version 1.0 (3); `CFBundleDisplayName` is **Companion**
+in the app and the widget extension. TestFlight build 2 on an iPhone 17 Pro
+(iOS 27) failed "Capture a thought" from Shortcuts with "Couldn't start the
+microphone: Session activation failed": Speak activated a non-mixable `.record`
+session, which iOS refuses to an app that isn't on screen. Speak now uses a
+mixable `.playAndRecord` session (`.mixWithOthers`, `.defaultToSpeaker`,
+`.allowBluetoothHFP`), still after its Live Activity, and an activation that
+fails off screen returns "open the app" so the intent continues in the
+foreground instead of failing. Xcode 27.2: **114** MemoryCore tests and **46**
+app-hosted tests (31 filer, 5 intent, 4 recorder, 6 notebook) passed, 0 failed,
+on a dedicated iPhone 17 Pro Simulator (iOS 27.2, 24B8117); the installed-app
+`test01_CaptureFlowAndMainScreens` tour passed with a synthetic WAV and
+transcript replay, its card showed **Play** with "Kept until 10 Jan", and the
+vault held one encrypted audio chunk for it. The unsigned Release
+generic-device build and the macOS compatibility build passed, and the built
+`Metadata.appintents` of the app and widget contain no "iPhone" (ITMS-90626).
+Evidence is under `../phone-memory-assistant-store-prep-artifacts/companion-build3/`.
+None of this shows the background start on a device; check it on the signed
+build.
+
 ### Shortcuts and Spotlight on iPhone 17 Pro Simulator
 
 On a fresh, locally signed iOS 27.2 Simulator build, Shortcuts showed all
-three actions in **Library → Apps → Phone Memory**, not in the user's
+three actions in **Library → Apps → Phone Memory** (the installed name before
+build 3; it is now **Companion**), not in the user's
 **All Shortcuts** folder. Tapping **Show Later stack** brought the app to the
 foreground and opened the Later stack editor. This test does not run the two
 microphone actions or test the physical Action button.
@@ -160,8 +192,11 @@ use a physical microphone or test the hardware Action button.
   AES-GCM/P-256/HKDF vault encryption in the intended territories. No
   `ITSAppUsesNonExemptEncryption` answer has been assumed.
 - The owner reports an existing private Store record, **Your Personal
-  Companion**; the installed name stays **Phone Memory**. Confirm SKU, version/build
-  eligibility, agreements, seller/contact details, price and territories.
+  Companion**. From build 3 the installed name (`CFBundleDisplayName` of the
+  app and its widget extension) is **Companion**; bundle identifiers, targets,
+  the App Group and the macOS app keep their Phone Memory names. Confirm SKU,
+  version/build eligibility, agreements, seller/contact details, price and
+  territories.
   Supply a working support URL, approved policy URL, description, keywords,
   category, age rating/content rights, iPhone screenshots using consented or
   synthetic data, and App Review contact and notes. No account or listing was

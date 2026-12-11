@@ -79,6 +79,7 @@ struct RecordingNotebookView: View {
     }
 
     @ViewBuilder private func speakDetails(_ source: Source) -> some View {
+        CaptureAudioRow(sourceId: source.id, workspace: workspace, showsDelete: false)
         // Project the existing Speak result, even if its reviewed history card was trimmed.
         // Never feed a Speak checkpoint, an undone capture or its items back into the Recorder filer.
         if let capture = store.captures.first(where: { $0.sourceId == source.id }) {

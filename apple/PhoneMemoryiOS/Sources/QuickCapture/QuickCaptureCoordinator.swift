@@ -35,10 +35,11 @@ struct CaptureBanner: Equatable, Identifiable {
 /// One gesture → haptic → listening → stop (same control, Live Activity Stop, or silence) → on-device
 /// transcript → organized items on a "Just captured" card (spec: Speak to organize).
 ///
-/// Audio stays in memory and goes straight to the on-device speech engine; only the transcript is
-/// saved (as a `QUICK_CAPTURE` source in the encrypted vault, checkpointed every few seconds while
-/// speaking so it survives the app being closed). Capture never starts by itself: every start comes
-/// from an explicit press in the app, a control, a widget, Siri/Shortcuts or the Action button.
+/// Audio goes straight to the on-device speech engine. Unless Keep audio is off, a compressed copy is
+/// encoded in memory as it arrives and saved, encrypted, with the transcript (a `QUICK_CAPTURE` source in
+/// the vault, checkpointed every few seconds while speaking so it survives the app being closed), so the
+/// capture can be replayed on this iPhone; it is never uploaded. Capture never starts by itself: every
+/// start comes from an explicit press in the app, a control, a widget, Siri/Shortcuts or the Action button.
 @MainActor
 final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
     enum Phase: Equatable {
@@ -70,6 +71,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
     private let settings: CaptureSettings
     private let liveActivity: CaptureLiveActivityController
     private let isRecorderBusy: @MainActor () -> Bool
+    private let audio: CaptureAudioAccess
 
     private var audioSource: (any CaptureAudioSource)?
     private var relay: CaptureAudioRelay?
@@ -103,12 +105,14 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         filer: CaptureFiler,
         settings: CaptureSettings,
         liveActivity: CaptureLiveActivityController,
-        isRecorderBusy: @escaping @MainActor () -> Bool
+        isRecorderBusy: @escaping @MainActor () -> Bool,
+        audio: CaptureAudioAccess = SystemCaptureAudioAccess()
     ) {
         self.filer = filer
         self.settings = settings
         self.liveActivity = liveActivity
         self.isRecorderBusy = isRecorderBusy
+        self.audio = audio
         observeAudioSession()
     }
 
@@ -124,7 +128,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
     ) async -> CaptureStartResult {
         guard phase == .idle else { return .alreadyRunning }
         guard filer.workspace != nil else {
-            return fail("Phone Memory's vault couldn't be opened, so a capture can't be saved.")
+            return fail("Companion's vault couldn't be opened, so a capture can't be saved.")
         }
         if isRecorderBusy() {
             return fail("The recorder is running. Stop it in More › Recorder first.")
@@ -144,16 +148,16 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         level = 0
 
         var askedForMicrophone = false
-        switch AVAudioApplication.shared.recordPermission {
+        switch audio.recordPermission {
         case .granted:
             break
         case .undetermined:
             guard canPrompt else {
                 phase = .idle
-                return .needsForeground("Phone Memory needs to ask for the microphone first.")
+                return .needsForeground("Companion needs to ask for the microphone first.")
             }
             askedForMicrophone = true
-            guard await AVAudioApplication.requestRecordPermission() else {
+            guard await audio.requestRecordPermission() else {
                 return fail(LiveSpeechError.microphoneDenied.localizedDescription)
             }
         default:
@@ -161,15 +165,15 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         }
         var askedForSpeech = false
         var speechAllowed = true
-        if canPrompt, SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+        if canPrompt, audio.speechAuthorization == .notDetermined {
             askedForSpeech = true
-            speechAllowed = await Self.requestSpeechAuthorization() == .authorized
+            speechAllowed = await audio.requestSpeechAuthorization() == .authorized
         }
         // Granting a permission never starts the microphone (AGENTS.md): the user presses again.
         if askedForMicrophone || askedForSpeech {
             phase = .idle
             let answered = askedForMicrophone ? "Microphone allowed."
-                : speechAllowed ? "Speech recognition allowed." : "Speech recognition is off for Phone Memory."
+                : speechAllowed ? "Speech recognition allowed." : "Speech recognition is off for Companion."
             banner = CaptureBanner(tone: .info, text: "\(answered) Tap the microphone again to start.")
             return .permissionGranted
         }
@@ -186,17 +190,25 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         // The Live Activity comes before any audio: iOS stops an audio-recording intent that records
         // without one (the iOS 26.5 Simulator terminates the app), so an intent records only with it.
         let now = Date()
-        liveActivity.start(mode: mode == .laterStack ? mode.label : "Phone Memory", startedAt: now, captureID: captureSourceId)
+        liveActivity.start(mode: mode == .laterStack ? mode.label : "Companion", startedAt: now, captureID: captureSourceId)
         if requiresLiveActivity, !liveActivity.isRunning {
-            let why = liveActivity.lastError ?? "Phone Memory couldn't show its Live Activity."
-            return fail("\(why) iOS needs the Live Activity to listen from the Action button, a control or Siri. Open Phone Memory and tap the microphone instead.")
+            let why = liveActivity.lastError ?? "Companion couldn't show its Live Activity."
+            return fail("\(why) iOS needs the Live Activity to listen from the Action button, a control or Siri. Open Companion and tap the microphone instead.")
         }
 
+        // Kept audio being played gives the session back first.
+        filer.workspace?.stopSourceAudio()
         let usesMicrophone = Self.debugAudioURL() == nil
         do {
-            try activateSession()
+            try audio.activateSession()
         } catch where usesMicrophone {
             liveActivity.endAllImmediately()
+            if !canPrompt {
+                // Off screen, iOS can still refuse the microphone: the intent opens the app, which starts
+                // again from there (`CaptureIntentRunner.start`), rather than failing.
+                phase = .idle
+                return .needsForeground(Self.openToListen)
+            }
             return fail("Couldn't start the microphone: \(error.localizedDescription)")
         } catch {
             // DEBUG file input doesn't need the session.
@@ -204,7 +216,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
 
         generation &+= 1
         let gen = generation
-        let relay = CaptureAudioRelay()
+        let relay = CaptureAudioRelay(keepsAudio: settings.audioRetention.keepsAudio)
         let source = makeAudioSource()
         do {
             try source.start(
@@ -217,7 +229,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
                 }
             )
         } catch {
-            deactivateSession()
+            audio.deactivateSession()
             liveActivity.endAllImmediately()
             return fail("Couldn't start listening: \(error.localizedDescription)")
         }
@@ -259,7 +271,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         }
     }
 
-    /// Replaces the "Open Phone Memory once to allow reminder alerts" banner once iOS has asked.
+    /// Replaces the "Open Companion once to allow reminder alerts" banner once iOS has asked.
     func reminderAlertsDecided(allowed: Bool) {
         guard banner?.text == ReminderScheduleOutcome.needsPermission.note else { return }
         banner = allowed ? nil : ReminderScheduleOutcome.notAllowed.note.map { CaptureBanner(tone: .warning, text: $0) }
@@ -346,7 +358,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         tickTask = nil
         audioSource?.stop()
         audioSource = nil
-        deactivateSession()
+        audio.deactivateSession()
         level = 0
         if settings.haptics {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -378,7 +390,8 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
             failure = "The on-device speech engine didn't start in time."
         }
         let durationMs = max(relay?.durationMs ?? 0, 0)
-        relay?.close()
+        // The compressed copy of what was heard, if Keep audio is on; nil otherwise.
+        let heardAudio = relay?.close()
         relay = nil
         engineTask = nil
 
@@ -412,7 +425,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
             durationMs: spokenMs
         )
         let record = makeRecord(startedAt: startedAt, durationMs: spokenMs)
-        let result = await filer.save(source: source, record: record, language: language)
+        let result = await filer.save(source: source, record: record, language: language, audio: heardAudio)
         var stored: CaptureRecord?
         var locked: LockedCaptureResult?
         switch result {
@@ -540,7 +553,8 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         )
     }
 
-    /// Seals what has been heard so far (spec: Locked capture), at most every few seconds and only when it changed.
+    /// Seals what has been heard so far (spec: Locked capture), with its audio so far when Keep audio is
+    /// on, at most every few seconds and only when the words changed.
     private func checkpointIfDue(now: Date) {
         guard let startedAt, !liveTranscript.isEmpty, liveTranscript != lastCheckpointText,
               now.timeIntervalSince(lastCheckpointAt) >= Self.checkpointInterval else { return }
@@ -554,7 +568,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
             producer: engineProducerId ?? "apple-speech-ondevice",
             durationMs: elapsedMs
         )
-        filer.checkpoint(source: source, record: makeRecord(startedAt: startedAt, durationMs: elapsedMs))
+        filer.checkpoint(source: source, record: makeRecord(startedAt: startedAt, durationMs: elapsedMs), audio: relay?.playbackSoFar())
     }
 
     private func fail(_ message: String) -> CaptureStartResult {
@@ -562,6 +576,9 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         banner = CaptureBanner(tone: .error, text: message)
         return .failed(message)
     }
+
+    /// Why an intent opens the app to listen: iOS refused the microphone while the app was off screen.
+    static let openToListen = "iOS didn't let Companion start the microphone in the background."
 
     // MARK: - Silence auto-stop and level
 
@@ -610,17 +627,6 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
     }
 
     // MARK: - Audio session
-
-    private func activateSession() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
-        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-        try session.setActive(true)
-    }
-
-    private func deactivateSession() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-    }
 
     private func observeAudioSession() {
         let center = NotificationCenter.default
@@ -712,14 +718,6 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         #endif
     }
 
-    nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
-        await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { status in
-                continuation.resume(returning: status)
-            }
-        }
-    }
-
     private static func value(
         of task: Task<(any LiveOnDeviceSpeechTranscriber)?, Never>,
         within seconds: Double
@@ -760,5 +758,54 @@ private final class EngineBox: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return engine
+    }
+}
+
+/// The microphone and speech permissions and the shared audio session, as a capture uses them. A test
+/// replaces them, so it never prompts or opens the microphone.
+@MainActor
+protocol CaptureAudioAccess {
+    var recordPermission: AVAudioApplication.recordPermission { get }
+    func requestRecordPermission() async -> Bool
+    var speechAuthorization: SFSpeechRecognizerAuthorizationStatus { get }
+    func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus
+    func activateSession() throws
+    func deactivateSession()
+}
+
+/// The real permissions and session. The session mixes with other apps' audio: from the background,
+/// where the Action button, the controls, Siri and Shortcuts start a capture, iOS refuses to activate a
+/// session that would interrupt others ("Session activation failed").
+struct SystemCaptureAudioAccess: CaptureAudioAccess {
+    var recordPermission: AVAudioApplication.recordPermission { AVAudioApplication.shared.recordPermission }
+
+    func requestRecordPermission() async -> Bool {
+        await AVAudioApplication.requestRecordPermission()
+    }
+
+    var speechAuthorization: SFSpeechRecognizerAuthorizationStatus { SFSpeechRecognizer.authorizationStatus() }
+
+    func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        await Self.askForSpeech()
+    }
+
+    func activateSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .measurement, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        try session.setActive(true)
+    }
+
+    func deactivateSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    }
+
+    /// Speech's callback arrives off the main thread.
+    nonisolated private static func askForSpeech() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status)
+            }
+        }
     }
 }

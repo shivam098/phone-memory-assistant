@@ -3,7 +3,7 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-/// Shown for the whole time Phone Memory is listening (required for audio-recording intents), on the
+/// Shown for the whole time Companion is listening (required for audio-recording intents), on the
 /// Lock Screen and in the Dynamic Island, with a Stop button. Then, for a minute, it shows what was
 /// heard and where each item was filed, so a capture from a locked iPhone is confirmed without
 /// unlocking (spec: Access points).
@@ -130,11 +130,11 @@ struct CaptureLockScreenView: View {
         switch state.phase {
         case .listening: return "Speak now. Tap Stop, or press the same button again."
         case .organizing: return "Organizing on this iPhone…"
-        case .filed: return state.summary ?? "Filed in Phone Memory."
+        case .filed: return state.summary ?? "Filed in Companion."
         case .filedWhileLocked: return state.summary ?? "Filed. Moves into your lists when you unlock."
         case .savedWhileLocked: return "Saved. It will be organized when you unlock."
         case .nothingHeard: return "Nothing was heard, so nothing was saved."
-        case .failed: return state.summary ?? "Open Phone Memory to take a look."
+        case .failed: return state.summary ?? "Open Companion to take a look."
         }
     }
 }

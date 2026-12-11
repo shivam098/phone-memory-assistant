@@ -147,11 +147,13 @@ final class CaptureFiler {
     }
 
     /// Seals what has been heard so far, so the thought survives the app being closed (or iOS ending
-    /// it) before it is filed. Works while locked. The next launch after unlock organizes it.
-    func checkpoint(source: Source, record: CaptureRecord) {
+    /// it) before it is filed, with the audio heard so far when Keep audio is on. Works while locked. The
+    /// next launch after unlock organizes it.
+    func checkpoint(source: Source, record: CaptureRecord, audio: Data? = nil) {
         guard let workspace, !wasForgotten(source.id) else { return }
+        let (kept, playback) = keptAudio(audio, of: source, durationMs: record.durationMs)
         do {
-            try workspace.checkpointQuickCapture(source)
+            try workspace.checkpointQuickCapture(kept, playback: playback)
             if !inFlightQueued {
                 try pending.append(Self.pendingEntry(for: record, interrupted: true))
                 inFlightQueued = true
@@ -161,13 +163,26 @@ final class CaptureFiler {
         }
     }
 
+    /// The capture described with the audio Speak keeps for it under the current Keep audio choice, and
+    /// that audio; without it when the choice is Don't keep or nothing was encoded.
+    private func keptAudio(_ audio: Data?, of source: Source, durationMs: Int64) -> (Source, Data?) {
+        let retention = settings.audioRetention
+        guard let audio, !audio.isEmpty, retention.keepsAudio else {
+            var withoutAudio = source
+            withoutAudio.retainedAudio = []
+            return (withoutAudio, nil)
+        }
+        return (source.withCaptureAudio(bytes: audio.count, durationMs: durationMs, retention: retention), audio)
+    }
+
     // MARK: - Filing
 
     /// Saves the transcript, then organizes it: filed now when the organizer is open, or sealed for
     /// unlock when the iPhone is locked. The organizer reads the copy that was saved, which keeps any
-    /// correction made to its checkpoint in Notebook while it was spoken.
-    func save(source: Source, record: CaptureRecord, language: CaptureLanguage) async -> CaptureFilingResult {
-        guard let workspace else { return .failed("Phone Memory's vault couldn't be opened, so nothing was saved.") }
+    /// correction made to its checkpoint in Notebook while it was spoken. `audio` is the capture's
+    /// compressed audio, kept with the transcript as Keep audio says (spec: Spoken capture).
+    func save(source: Source, record: CaptureRecord, language: CaptureLanguage, audio: Data? = nil) async -> CaptureFilingResult {
+        guard let workspace else { return .failed("Companion's vault couldn't be opened, so nothing was saved.") }
         // Its checkpoint can show in Notebook while it is spoken, and be forgotten there.
         guard !wasForgotten(source.id) else { return dropForgotten(source.id) }
         // Noted before the transcript is saved, so a saved thought is organized later (at the next launch
@@ -181,11 +196,12 @@ final class CaptureFiler {
         } catch {
             intentKept = earlierEntry != nil
         }
+        let (kept, playback) = keptAudio(audio, of: source, durationMs: record.durationMs)
         let saved: Source
         do {
-            switch try workspace.saveQuickCapture(source) {
+            switch try workspace.saveQuickCapture(kept, playback: playback) {
             case .forgotten: return dropForgotten(source.id)
-            case .saved: saved = workspace.sources.first { $0.id == source.id } ?? source
+            case .saved: saved = workspace.sources.first { $0.id == source.id } ?? kept
             case .stagedWhileLocked:
                 guard !workspace.correctedSourceIds.contains(source.id) else {
                     // Its correction in Notebook is in the vault, which can't be read until unlock:
@@ -194,7 +210,7 @@ final class CaptureFiler {
                         ? .savedForLater(note: Self.correctedWhileLockedNote)
                         : .failed("\(Self.correctedWhileLockedReason) \(Self.notQueuedMessage)")
                 }
-                saved = source
+                saved = kept
             }
         } catch {
             if let earlierEntry { try? pending.append(earlierEntry) } else { try? pending.remove(sourceId: source.id) }
@@ -310,9 +326,9 @@ final class CaptureFiler {
     }
 
     /// Said when a saved capture couldn't be filed but its pending note is kept.
-    static let queuedMessage = "What you said is saved in Notebook and will be organized again the next time Phone Memory opens."
+    static let queuedMessage = "What you said is saved in Notebook and will be organized again the next time Companion opens."
     /// Said when a saved capture couldn't be filed and its pending note couldn't be written either.
-    static let notQueuedMessage = "What you said is saved in Notebook, but Phone Memory couldn't note it for organizing later, so it won't be organized automatically."
+    static let notQueuedMessage = "What you said is saved in Notebook, but Companion couldn't note it for organizing later, so it won't be organized automatically."
 
     /// Why a capture couldn't be filed although its transcript is saved; it is organized again later
     /// only if its pending note was kept (`intentKept`).

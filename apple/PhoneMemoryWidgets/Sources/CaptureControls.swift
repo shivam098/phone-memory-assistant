@@ -17,7 +17,7 @@ struct CaptureControl: ControlWidget {
             .tint(intent.isStop ? WidgetTheme.recording : WidgetTheme.primary)
         }
         .displayName("Capture thought")
-        .description("Starts listening with one press. Press again to stop; Phone Memory organizes what you said.")
+        .description("Starts listening with one press. Press again to stop; Companion organizes what you said.")
     }
 }
 

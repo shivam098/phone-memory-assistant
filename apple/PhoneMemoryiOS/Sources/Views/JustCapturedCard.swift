@@ -41,7 +41,7 @@ struct JustCapturedCard: View {
                     .accessibilityIdentifier("organizedWhileLocked")
             } else if record.recoveredAfterInterruption {
                 Label(
-                    "Phone Memory closed before you finished\(record.organizedAfterUnlock ? " (iPhone locked)" : ""). Organized from what it had heard; the last few seconds may be missing.",
+                    "Companion closed before you finished\(record.organizedAfterUnlock ? " (iPhone locked)" : ""). Organized from what it had heard; the last few seconds may be missing.",
                     systemImage: "arrow.clockwise.circle"
                 )
                 .font(.caption)
@@ -89,6 +89,8 @@ struct JustCapturedCard: View {
                 }
                 .foregroundStyle(.secondary)
             }
+
+            CaptureAudioRow(sourceId: record.sourceId, workspace: workspace)
 
             evidence
 
@@ -168,11 +170,8 @@ struct JustCapturedCard: View {
     @ViewBuilder
     private var evidence: some View {
         DisclosureGroup(isExpanded: $showTranscript) {
-            if let text = EvidenceText.transcript(sourceId: record.sourceId, in: workspace) {
-                Text(text)
-                    .font(.callout)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if let source = workspace.sources.first(where: { $0.id == record.sourceId }), !source.segments.isEmpty {
+                CaptureTranscript(source: source, workspace: workspace)
                     .padding(10)
                     .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityIdentifier("captureTranscript")
@@ -225,6 +224,111 @@ struct JustCapturedCard: View {
     static func duration(_ ms: Int64) -> String {
         let seconds = max(1, Int((Double(ms) / 1000).rounded()))
         return seconds < 60 ? "\(seconds) s" : "\(seconds / 60) min \(seconds % 60) s"
+    }
+}
+
+/// Play, stop or delete a capture's kept audio, and how long it is kept (spec: Spoken capture). Shown
+/// on its card and its Notebook entry; nothing when no audio was kept.
+struct CaptureAudioRow: View {
+    let sourceId: UUID
+    @ObservedObject var workspace: MemoryWorkspaceModel
+    /// Notebook already offers Delete Audio beside every source.
+    var showsDelete = true
+    @State private var confirmDelete = false
+
+    var body: some View {
+        if let source = workspace.sources.first(where: { $0.id == sourceId }), let chunk = source.retainedAudio.first {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            switch chunk.availability(at: nowMs) {
+            case .available:
+                let playing = workspace.playingSourceId == sourceId
+                HStack(spacing: 10) {
+                    Button {
+                        if playing { workspace.stopSourceAudio() } else { workspace.playSourceAudio(source: source, offsetMs: 0) }
+                    } label: {
+                        Label(playing ? "Stop" : "Play", systemImage: playing ? "stop.fill" : "play.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Theme.primary)
+                    .accessibilityLabel(playing ? "Stop the audio" : "Play the audio")
+                    .accessibilityIdentifier("playCaptureAudio")
+                    Text(Self.keptNote(chunk))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    if showsDelete {
+                        Button(role: .destructive) {
+                            confirmDelete = true
+                        } label: {
+                            Label("Delete Audio", systemImage: "trash")
+                                .labelStyle(.iconOnly)
+                        }
+                        .accessibilityLabel("Delete Audio")
+                        .accessibilityIdentifier("deleteCaptureAudio")
+                    }
+                }
+                .confirmationDialog("Delete this capture's audio?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                    Button("Delete Audio", role: .destructive) {
+                        do { try workspace.deleteAudioOnly(sourceId: sourceId) } catch { workspace.statusBanner = error.localizedDescription }
+                    }
+                } message: {
+                    Text("The transcript and anything filed from it stay.")
+                }
+            case .expired:
+                Label("Audio expired", systemImage: "waveform.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .deleted:
+                Label("Audio deleted", systemImage: "waveform.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .none:
+                EmptyView()
+            }
+        }
+    }
+
+    static func keptNote(_ chunk: RetainedAudioChunk) -> String {
+        guard let expires = chunk.expiresAtMs else { return "Kept until you delete it" }
+        let date = Date(timeIntervalSince1970: Double(expires) / 1000)
+        return "Kept until \(date.formatted(.dateTime.day().month(.abbreviated)))"
+    }
+}
+
+/// A capture's words; with its audio kept, tapping a part plays it from where that part starts.
+struct CaptureTranscript: View {
+    let source: Source
+    @ObservedObject var workspace: MemoryWorkspaceModel
+
+    var body: some View {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(source.segments) { segment in
+                if let start = segment.startMs, source.audioAvailability(for: start, nowMs: nowMs) == .available {
+                    Button {
+                        workspace.playSourceAudio(source: source, offsetMs: start)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: "play.circle")
+                                .foregroundStyle(Theme.primary)
+                            Text(segment.text)
+                                .font(.callout)
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Plays the audio from here")
+                } else {
+                    Text(segment.text)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
     }
 }
 

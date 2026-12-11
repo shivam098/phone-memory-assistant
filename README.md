@@ -18,10 +18,12 @@ Cards, Daily Digests, 1-day/7-day time-window Q&A with verified `EvidenceSpan`
 citations, and pluggable `LocalProvider` + BYOK `CloudProvider` (`Offline Only`,
 egress badges, zero silent fallback), verified in unit tests against shared
 `spec/fixtures/` JSON vectors. Speech and text model weights are imported
-separately. The iPhone app's first tab, **[Speak to organize](#try-speak-to-organize-iphone)**,
-turns a spoken thought into tasks, notes, Later items and reminders on the
-iPhone. It has an Action button and Lock Screen control, widgets, a Live
-Activity and App Shortcuts, and is validated in the iOS Simulator only.
+separately. The iPhone app, installed as **Companion**, opens on
+**[Speak to organize](#try-speak-to-organize-iphone)**, which turns a spoken
+thought into tasks, notes, Later items and reminders on the iPhone and keeps
+its audio, encrypted on the device, for playback. It has an Action button and
+Lock Screen control, widgets, a Live Activity and App Shortcuts, and is
+validated in the iOS Simulator only.
 **Physical handset and device gates remain unverified**: OnePlus 8T
 validation (Step 1), physical iPhone validation, signed macOS distribution
 validation, battery measurements and Hindi/English/Hinglish recognition quality
@@ -141,7 +143,10 @@ The Xcode project is generated from `apple/project.yml` (`cd apple && xcodegen`)
 capture filer with test folders and a stand-in notification center, never the
 microphone. It also runs the widget/control and shortcut intents against a
 no-audio capture double, modeling an old Stop arriving after relaunch. These
-tests exercise dispatch, not the buttons iOS actually renders.
+tests exercise dispatch, not the buttons iOS actually renders. Kept capture
+audio is encoded from the DEBUG file source's synthetic tone, and a stand-in
+audio session refuses a background start to check that the intent opens the
+app instead of failing.
 `PhoneMemoryiOSUITests` is a Simulator screenshot tour, not a device
 test; the header of `ScreenshotTourTests.swift` lists its inputs.
 
@@ -176,9 +181,13 @@ retry or an explicit switch to rules. No new audio or text is sent. See
 ## Try speak to organize (iPhone)
 
 Say what you're thinking; the iPhone organizes it
-([spec](docs/product-spec.md#speak-to-organize)). Speech and organizing run on
-the device, audio is never saved, and every result shows which organizer filed
-it plus `Offline`.
+([spec](docs/product-spec.md#speak-to-organize)). On the iPhone the app is
+installed as **Companion** (its App Store record is "Your Personal Companion").
+Speech and organizing run on the device, and every result shows which
+organizer filed it plus `Offline`. Each capture's audio is kept, compressed and
+encrypted on the iPhone, so you can play it back when the transcript missed
+words: for 30 days unless you choose otherwise under **Keep audio**. It is
+never uploaded.
 
 1. Install `PhoneMemoryiOS` from Xcode with your paid Apple Developer Program
    team. A free Personal Team can't sign it: reminders are Time Sensitive, so
@@ -198,29 +207,36 @@ it plus `Offline`.
    and "Read the paper on Transformers" in the Later stack. Tap an item to edit
    it (notes, subtasks, due date, list), use its menu to re-file it, or
    **Undo** the capture. **You said** shows the transcript, which is also in
-   Notebook. Each reminder uses its own spoken time: two requests to stretch
-   tomorrow, one at 9 am and one at 9 pm, can both be filed. "Remind me
-   daily to stretch at 9 am" stays undated rather than firing once; a
-   separate one-off reminder in the same capture still gets its own time.
+   Notebook. **Play** on the card (or on the capture in **Notebook →
+   Intentional**) replays what you said; tap a part of the transcript to play
+   from where it starts. **Delete Audio** removes the audio and keeps the
+   words, so everything filed from them stays. Each reminder uses its own
+   spoken time: two requests to stretch tomorrow, one at 9 am and one at
+   9 pm, can both be filed. "Remind me daily to stretch at 9 am" stays undated
+   rather than firing once; a separate one-off reminder in the same capture
+   still gets its own time.
 4. Put it within reach:
    - **Action button:** Settings › Action Button › Controls › **Capture
      thought** (or **Add to Later stack**). Press to talk; press again to stop.
    - **Lock Screen or Control Center:** add the **Capture thought** control.
    - **Widgets:** **Capture a thought** for the Home Screen and the Lock
      Screen.
-   - **Siri, Spotlight or Shortcuts:** "Capture a thought in Phone Memory", "Add
-     this to my stack in Phone Memory", "What's in my Later stack in Phone
-     Memory".
+   - **Siri, Spotlight or Shortcuts:** "Capture a thought in Companion", "Add
+     this to my stack in Companion", "What's in my Later stack in Companion".
 
-   The Action button, controls and Siri listen only while Phone Memory's Live
-   Activity shows, so keep Live Activities on for it (Settings › Phone Memory).
-   With them off, tap the microphone in the app instead.
+   The Action button, controls and Siri listen only while Companion's Live
+   Activity shows, so keep Live Activities on for it (Settings › Companion).
+   With them off, tap the microphone in the app instead. Speak's audio
+   session mixes with other audio, which iOS requires before it lets an app
+   that isn't on screen start the microphone. If iOS still refuses, the
+   shortcut or control opens Companion and starts listening there instead
+   of failing (on iOS 18 it asks you to open the app and tap the microphone).
    A widget, control or Live Activity showing **Stop** can stop only the
    capture it showed. If that capture ended or the app relaunched, pressing
    the old Stop won't start listening or stop a newer thought. Running a
    capture shortcut (including from the Action button) still toggles.
    Once your items are saved, a slow reminder service won't hold up the next
-   capture. If iOS hasn't replied within three seconds, Phone Memory confirms
+   capture. If iOS hasn't replied within three seconds, Companion confirms
    the filing and says the alerts aren't confirmed yet.
 5. **Locked iPhone.** A capture from the Action button or a Lock Screen control
    is organized at once, and the app requests its reminder alerts immediately.
@@ -234,19 +250,25 @@ it plus `Offline`.
    organized, and alerts, after you unlock. A saved correction counts even if
    the iPhone locks a moment later: nothing is filed or alerted from the older
    words. If Save Correction fails, Notebook shows the error and keeps your
-   edit open so you can retry or cancel.
+   edit open so you can retry or cancel. A capture's audio is sealed with its
+   words while the iPhone is locked and can be played after you unlock.
 
 Settings (the sliders button on Speak, or More › Capture settings):
 
 - **Language:** English (India) or Hindi + English.
 - **Silence auto-stop:** Off, 2, 3 or 5 seconds.
+- **Keep audio:** 7 days, 30 days (the default), Until I delete or Don't
+  keep. The choice applies to audio already kept: a shorter period deletes
+  older audio and Don't keep deletes it all, after you confirm. Audio past its
+  time is deleted automatically and never played; transcripts and filed items
+  stay.
 - **Organizer:** Automatic, Apple Intelligence only or Rules only. Automatic
   uses Apple Intelligence where it supports the language, otherwise the rules,
   and says which.
 - **Haptics.**
 - **Reminder notifications:** whether they're on and Time Sensitive. Reminders
   are always scheduled as Time Sensitive; to have them arrive like other
-  notifications, turn off Settings › Apps › Phone Memory › Notifications ›
+  notifications, turn off Settings › Apps › Companion › Notifications ›
   **Time Sensitive Notifications**.
 
 **Organized** holds the lists (create, rename, delete; tasks with subtasks),

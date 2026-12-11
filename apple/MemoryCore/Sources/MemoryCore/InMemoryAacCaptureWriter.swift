@@ -122,6 +122,14 @@ public final class InMemoryAacCaptureWriter: @unchecked Sendable {
         return adtsBuffer.count
     }
 
+    /// The ADTS AAC encoded so far, without flushing: a snapshot of a capture that is still going (the
+    /// last few milliseconds not yet filling an AAC frame are left out).
+    public func encodedSoFar() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return adtsBuffer
+    }
+
     private func encodeAvailableFramesLocked(flushPartial: Bool) {
         while residualMonoSamples.count >= 1024 {
             let chunk = Array(residualMonoSamples.prefix(1024))

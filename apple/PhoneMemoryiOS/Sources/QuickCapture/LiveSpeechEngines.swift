@@ -18,9 +18,9 @@ enum LiveSpeechError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .microphoneDenied:
-            return "Phone Memory can't use the microphone. Turn it on in Settings › Apps › Phone Memory."
+            return "Companion can't use the microphone. Turn it on in Settings › Apps › Companion."
         case .speechRecognitionDenied:
-            return "Speech recognition is off for Phone Memory. Turn it on in Settings › Apps › Phone Memory."
+            return "Speech recognition is off for Companion. Turn it on in Settings › Apps › Companion."
         case .noOnDeviceEngine(let detail):
             return detail
         case .modelNotDownloaded(let language):
@@ -411,7 +411,7 @@ final class LegacyLiveTranscriber: LiveOnDeviceSpeechTranscriber, @unchecked Sen
         speechLog.info("SFSpeechRecognizer onDevice=\(recognizer?.supportsOnDeviceRecognition ?? false) available=\(recognizer?.isAvailable ?? false)")
         guard let recognizer, recognizer.supportsOnDeviceRecognition else {
             throw LiveSpeechError.noOnDeviceEngine(
-                "There's no on-device speech model for \(language.label) on this iPhone, and Phone Memory never sends your voice to a server. \(LiveSpeechEngineFactory.addDictationLanguageAdvice(for: language))"
+                "There's no on-device speech model for \(language.label) on this iPhone, and Companion never sends your voice to a server. \(LiveSpeechEngineFactory.addDictationLanguageAdvice(for: language))"
             )
         }
         guard recognizer.isAvailable else {
@@ -488,7 +488,9 @@ final class LegacyLiveTranscriber: LiveOnDeviceSpeechTranscriber, @unchecked Sen
 }
 
 /// Sits between the audio source and the engine: meters every buffer and queues audio until the
-/// engine is ready, so nothing said right after the press is lost while the model loads.
+/// engine is ready, so nothing said right after the press is lost while the model loads. When Speak
+/// keeps audio, it also encodes a compressed copy in memory as the audio arrives; that copy reaches disk
+/// only encrypted, with the capture's transcript.
 final class CaptureAudioRelay: @unchecked Sendable {
     let meter = CaptureLevelMeter()
     private let lock = NSLock()
@@ -496,8 +498,13 @@ final class CaptureAudioRelay: @unchecked Sendable {
     private var pendingFrames: AVAudioFramePosition = 0
     private var sink: (any LiveOnDeviceSpeechTranscriber)?
     private var closed = false
+    private let playback: InMemoryAacCaptureWriter?
     private(set) var framesReceived: AVAudioFramePosition = 0
     private(set) var sampleRate: Double = 0
+
+    init(keepsAudio: Bool = false) {
+        playback = keepsAudio ? try? InMemoryAacCaptureWriter() : nil
+    }
 
     func receive(_ buffer: AVAudioPCMBuffer) {
         meter.record(buffer)
@@ -506,6 +513,9 @@ final class CaptureAudioRelay: @unchecked Sendable {
         guard !closed else { return }
         framesReceived += AVAudioFramePosition(buffer.frameLength)
         sampleRate = buffer.format.sampleRate
+        if let playback {
+            playback.appendMono16kSamples(playback.extract16kMonoSamples(from: buffer))
+        }
         if let sink {
             sink.append(buffer)
             return
@@ -529,12 +539,26 @@ final class CaptureAudioRelay: @unchecked Sendable {
         sink = engine
     }
 
-    func close() {
+    /// The compressed audio heard so far, for a checkpoint; nil when Speak doesn't keep audio.
+    func playbackSoFar() -> Data? {
         lock.lock()
+        defer { lock.unlock() }
+        guard !closed, let data = playback?.encodedSoFar(), !data.isEmpty else { return nil }
+        return data
+    }
+
+    /// Takes no more audio. Returns the capture's compressed audio the first time; nil when Speak
+    /// doesn't keep audio.
+    @discardableResult
+    func close() -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        let wasOpen = !closed
         closed = true
         pending = []
         sink = nil
-        lock.unlock()
+        guard wasOpen, let data = playback?.flushAndReset(), !data.isEmpty else { return nil }
+        return data
     }
 
     var durationMs: Int64 {

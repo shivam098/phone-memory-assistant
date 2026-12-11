@@ -52,7 +52,7 @@ struct SpeakView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink {
-                    CaptureSettingsView(settings: settings, reminders: services.reminders, speechModel: services.speechModel)
+                    CaptureSettingsView(settings: settings, reminders: services.reminders, speechModel: services.speechModel, workspace: workspace)
                 } label: {
                     Label("Capture settings", systemImage: "slider.horizontal.3")
                 }
@@ -101,7 +101,7 @@ struct SpeakView: View {
             statusLine
 
             if capture.phase != .idle || !capture.liveTranscript.isEmpty {
-                LiveTranscriptView(text: capture.liveTranscript, phase: capture.phase, engine: capture.engineLabel)
+                LiveTranscriptView(text: capture.liveTranscript, phase: capture.phase, engine: capture.engineLabel, audioNote: settings.audioRetention.listeningNote)
             }
         }
         .card()
@@ -239,6 +239,8 @@ struct LiveTranscriptView: View {
     let text: String
     let phase: QuickCaptureCoordinator.Phase
     let engine: String?
+    /// Whether, and how long, this capture's audio is kept.
+    let audioNote: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -249,7 +251,7 @@ struct LiveTranscriptView: View {
                 .accessibilityIdentifier("liveTranscript")
             HStack(spacing: 6) {
                 Image(systemName: "lock.fill")
-                Text(engine.map { "\($0) · audio isn't saved" } ?? "On-device speech · audio isn't saved")
+                Text("\(engine ?? "On-device speech") · \(audioNote)")
             }
             .font(.caption2)
             .foregroundStyle(.secondary)

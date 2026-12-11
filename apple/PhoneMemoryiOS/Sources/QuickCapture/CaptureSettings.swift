@@ -66,6 +66,7 @@ final class CaptureSettings: ObservableObject {
         static let silence = "silenceAutoStop"
         static let organizer = "organizerPreference"
         static let haptics = "captureHaptics"
+        static let audioRetention = "quickCaptureAudioRetention"
     }
 
     private let defaults: UserDefaults
@@ -86,6 +87,12 @@ final class CaptureSettings: ObservableObject {
         didSet { defaults.set(haptics, forKey: Keys.haptics) }
     }
 
+    /// How long each capture's audio is kept (spec: Spoken capture). Apply a change to audio already kept
+    /// with `MemoryWorkspaceModel.applyQuickCaptureAudioRetention`.
+    @Published var audioRetention: QuickCaptureAudioRetention {
+        didSet { defaults.set(audioRetention.rawValue, forKey: Keys.audioRetention) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         language = defaults.string(forKey: Keys.language).flatMap(CaptureLanguage.init(rawValue:)) ?? .englishIndia
@@ -95,5 +102,31 @@ final class CaptureSettings: ObservableObject {
             : SilenceAutoStop(rawValue: defaults.integer(forKey: Keys.silence)) ?? .threeSeconds
         organizer = defaults.string(forKey: Keys.organizer).flatMap(OrganizerPreference.init(rawValue:)) ?? .automatic
         haptics = defaults.object(forKey: Keys.haptics) == nil ? true : defaults.bool(forKey: Keys.haptics)
+        audioRetention = defaults.string(forKey: Keys.audioRetention).flatMap(QuickCaptureAudioRetention.init(rawValue:))
+            ?? .defaultChoice
+    }
+}
+
+extension QuickCaptureAudioRetention {
+    /// Under the words while listening.
+    var listeningNote: String {
+        switch self {
+        case .days7, .days30: return "audio kept \(label), encrypted"
+        case .untilDeleted: return "audio kept until you delete it"
+        case .off: return "audio isn't kept"
+        }
+    }
+
+    /// Capture settings' explanation of the choice.
+    var explanation: String {
+        let use = "It's never uploaded. Play it from the capture's card or its Notebook entry; Delete Audio keeps the transcript."
+        switch self {
+        case .days7, .days30:
+            return "Each capture's audio is kept for \(label), compressed and encrypted on this iPhone, so you can play it back if the transcript missed words, then deleted automatically. \(use)"
+        case .untilDeleted:
+            return "Each capture's audio is kept, compressed and encrypted on this iPhone, until you delete it, so you can play it back if the transcript missed words. \(use)"
+        case .off:
+            return "Only the transcript is kept, not the audio."
+        }
     }
 }

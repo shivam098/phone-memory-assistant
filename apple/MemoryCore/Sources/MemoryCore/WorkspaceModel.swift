@@ -488,6 +488,15 @@ public final class MemoryWorkspaceModel: ObservableObject {
     @Published public var captureMode: CaptureMode = .dictaphone
     @Published public var dictaphonePolicy: DictaphoneProcessPolicy = .onStop
     @Published public var rollingBufferPolicy: RollingBufferPolicy = .hours24
+    /// Speak's Keep audio choice, applied to every spoken capture's audio at each load. Nil unless the app
+    /// gives it (at init or with `applyQuickCaptureAudioRetention`); audio is then kept or expired only by
+    /// the dates it already has.
+    public private(set) var quickCaptureAudioRetention: QuickCaptureAudioRetention?
+
+    /// The source whose kept audio is playing.
+    @Published public private(set) var playingSourceId: UUID?
+    /// Why audio can't play right now (for example while the microphone is in use), or nil.
+    public var audioPlaybackBlocked: (@MainActor () -> String?)?
 
     // Provider configuration
     @Published public private(set) var providerSettings: ProviderSettings = ProviderSettings(offlineOnly: true)
@@ -519,8 +528,10 @@ public final class MemoryWorkspaceModel: ObservableObject {
         keyStore: KeyMaterialStore,
         credentialStore: CloudCredentialStore,
         transcriber: OnDeviceSpeechTranscriber = AppleOnDeviceSpeechTranscriber(),
-        transport: CloudTransport = URLSessionCloudTransport()
+        transport: CloudTransport = URLSessionCloudTransport(),
+        quickCaptureAudioRetention: QuickCaptureAudioRetention? = nil
     ) throws {
+        self.quickCaptureAudioRetention = quickCaptureAudioRetention
         let vaultDir = baseDirectoryURL.appendingPathComponent("vault", isDirectory: true)
         let pendingDir = baseDirectoryURL.appendingPathComponent("pending", isDirectory: true)
         let indexDir = baseDirectoryURL.appendingPathComponent("index", isDirectory: true)
@@ -575,6 +586,11 @@ public final class MemoryWorkspaceModel: ObservableObject {
             settings: loadedSettings
         )
         self.settingsFileURL = settingsURL
+        audioPlayer.onFinish = { [weak self] finished in
+            MainActor.assumeIsolated {
+                if let self, self.playingSourceId == finished { self.playingSourceId = nil }
+            }
+        }
         refreshAll()
     }
 
@@ -582,10 +598,14 @@ public final class MemoryWorkspaceModel: ObservableObject {
         pendingRecords = (try? pendingStore.listRecords()) ?? []
         do {
             _ = try vault.unlockAndLoad()
-            _ = try vault.enforceRollingBufferExpiry(nowMs: nowMs)
+            _ = try vault.enforceAudioRetention(nowMs: nowMs, quickCapture: quickCaptureAudioRetention)
             let loaded = try vault.sources()
             isVaultLocked = false
             sources = loaded
+            if let playing = playingSourceId,
+               loaded.first(where: { $0.id == playing })?.retainedAudio.contains(where: { $0.availability(at: nowMs) == .available }) != true {
+                stopSourceAudio()
+            }
             lastReadRevisions = Dictionary(loaded.map { ($0.id, $0.revision) }, uniquingKeysWith: { max($0, $1) })
             onSourcesLoaded?()
             try index.open()
@@ -602,7 +622,7 @@ public final class MemoryWorkspaceModel: ObservableObject {
         if locked {
             invalidateQuestion()
             if !providerSettings.allowLockedCloudAsr { coordinator.cloudProvider.cancelAllInFlight() }
-            audioPlayer.stop()
+            stopSourceAudio()
             vault.lock()
             index.lock()
             isVaultLocked = true
@@ -653,21 +673,23 @@ public final class MemoryWorkspaceModel: ObservableObject {
     /// Saves the transcript of a spoken thought (`docs/product-spec.md`, Spoken capture). A correction made
     /// to its checkpoint in the Notebook while it was being spoken is kept, so the copy in `sources` may
     /// differ from `source`. While the iPhone is locked the source is sealed with the vault's public key and
-    /// merged on the next unlock.
+    /// merged on the next unlock. `playback` is the compressed audio `source.retainedAudio` describes
+    /// (`Source.withCaptureAudio`); it is sealed with the copy, and without it no audio is kept.
     @discardableResult
-    public func saveQuickCapture(_ source: Source) throws -> QuickCaptureSaveResult {
+    public func saveQuickCapture(_ source: Source, playback: Data? = nil) throws -> QuickCaptureSaveResult {
         let text = source.segments.map(\.text).joined(separator: "\n")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw VaultError.corruptedRecord("There is no text to save.")
         }
         guard text.utf8.count <= kMaxTextBytes else { throw VaultError.corruptedRecord("Text must fit in 16 KiB.") }
+        let (source, playback) = Self.audioIfCarried(source, playback: playback)
         if vault.isUnlocked {
             guard !vault.wasForgotten(source.id) else {
                 vault.discardStagedCopy(of: source)
                 return .forgotten
             }
             do {
-                try vault.saveFinishedCapture(source)
+                try vault.saveFinishedCapture(source, playback: playback)
                 // A checkpoint sealed while it was being spoken is older than this copy (the merge would
                 // skip it anyway).
                 vault.discardStagedCopy(of: source)
@@ -677,18 +699,56 @@ public final class MemoryWorkspaceModel: ObservableObject {
                 // Protected data went away mid-save: fall through to sealed staging.
             }
         }
-        try vault.stageSourceWhileLocked(source)
+        try vault.stageSourceWhileLocked(source, playback: playback)
         refreshAll()
         return sources.contains(where: { $0.id == source.id }) ? .saved : .stagedWhileLocked
     }
 
     /// Seals the transcript of a thought that is still being spoken, without reloading the vault, so it
     /// survives the app being closed (merged like any sealed capture at the next load). The finished
-    /// capture's `saveQuickCapture` replaces it.
-    public func checkpointQuickCapture(_ source: Source) throws {
+    /// capture's `saveQuickCapture` replaces it. `playback` is the audio heard so far, as in `saveQuickCapture`.
+    public func checkpointQuickCapture(_ source: Source, playback: Data? = nil) throws {
         let text = source.segments.map(\.text).joined(separator: "\n")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= kMaxTextBytes else { return }
-        try vault.stageSourceWhileLocked(source, isCheckpoint: true)
+        let (source, playback) = Self.audioIfCarried(source, playback: playback)
+        try vault.stageSourceWhileLocked(source, isCheckpoint: true, playback: playback)
+    }
+
+    /// A spoken capture describes audio only when its bytes come with it.
+    private static func audioIfCarried(_ source: Source, playback: Data?) -> (Source, Data?) {
+        if let playback, !playback.isEmpty, !source.retainedAudio.isEmpty { return (source, playback) }
+        var copy = source
+        copy.retainedAudio = []
+        return (copy, nil)
+    }
+
+    /// Applies Speak's Keep audio choice to the audio of every capture saved so far, and to later loads
+    /// (spec: Spoken capture): a shorter period expires older audio, "Don't keep" deletes it, and a longer
+    /// one keeps audio that hasn't expired yet for longer. While the vault is locked it applies at unlock.
+    public func applyQuickCaptureAudioRetention(_ retention: QuickCaptureAudioRetention, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+        quickCaptureAudioRetention = retention
+        guard vault.isUnlocked else { return }
+        refreshAll(nowMs: nowMs)
+    }
+
+    /// For an app left open: deletes kept audio whose date has passed, as each load does.
+    public func expireAudioIfDue(nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+        let due = sources.contains { source in
+            source.retainedAudio.contains { $0.state == .available && $0.availability(at: nowMs) == .expired }
+        }
+        guard due, vault.isUnlocked else { return }
+        refreshAll(nowMs: nowMs)
+    }
+
+    /// How many saved captures would lose their audio now if `retention` were chosen.
+    public func capturesLosingAudio(under retention: QuickCaptureAudioRetention, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Int {
+        sources.filter { source in
+            source.retainedAudio.contains { chunk in
+                guard chunk.retention == .quickCaptureKept, chunk.availability(at: nowMs) == .available else { return false }
+                guard retention.keepsAudio else { return true }
+                return retention.expiresAtMs(capturedAtMs: chunk.capturedAtMs).map { nowMs >= $0 } ?? false
+            }
+        }.count
     }
 
     public func importFile(from url: URL, allowForgottenReimport: Bool = false) throws {
@@ -1003,14 +1063,14 @@ public final class MemoryWorkspaceModel: ObservableObject {
     }
 
     public func deleteAudioOnly(sourceId: UUID) throws {
-        audioPlayer.stop()
+        stopSourceAudio()
         _ = try vault.deleteRetainedAudioOnly(sourceId)
         refreshAll()
     }
 
     public func forgetSource(id: UUID) throws {
         invalidateQuestion()
-        audioPlayer.stop()
+        stopSourceAudio()
         if let rawImported = importedPayloadHashesBySource.removeValue(forKey: id) {
             try? forgetStore.recordForgottenImport(rawImported)
         }
@@ -1200,13 +1260,27 @@ public final class MemoryWorkspaceModel: ObservableObject {
         onPendingRoutingChange?()
     }
 
+    /// Plays a source's kept audio from `offsetMs`, decrypted in memory. Expired or deleted audio never
+    /// plays, even before cleanup has removed it.
     public func playSourceAudio(source: Source, offsetMs: Int64) {
+        if let reason = audioPlaybackBlocked?() {
+            statusBanner = reason
+            return
+        }
+        let current = sources.first(where: { $0.id == source.id }) ?? source
         do {
-            try audioPlayer.play(source: source, vault: vault, offsetMs: offsetMs)
+            try audioPlayer.play(source: current, vault: vault, offsetMs: offsetMs)
+            playingSourceId = current.id
             statusBanner = nil
         } catch {
+            playingSourceId = nil
             statusBanner = error.localizedDescription
         }
+    }
+
+    public func stopSourceAudio() {
+        audioPlayer.stop()
+        playingSourceId = nil
     }
 
     private func rebuildDerivedLayers(nowMs: Int64) {

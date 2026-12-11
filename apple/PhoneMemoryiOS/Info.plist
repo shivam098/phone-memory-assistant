@@ -10,7 +10,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Phone Memory</string>
+	<string>Companion</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -35,11 +35,11 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Speak uses the microphone for a thought you start in the app or from a control, widget, Siri or the Action button. Recorder can continue through screen lock after you confirm everyone agrees. Microphone permission alone never starts a recording.</string>
+	<string>Speak uses the microphone for a thought you start in the app or from a control, widget, Siri or the Action button, and keeps its audio encrypted on this iPhone so you can play it back, unless you turn that off in Capture settings. Recorder can continue through screen lock after you confirm everyone agrees. Microphone permission alone never starts a recording.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Apple speech recognition transcribes spoken thoughts and recordings on this iPhone. Recorder sends audio to your configured provider only if you separately authorize its mode or that recording.</string>
 	<key>NSSupportsLiveActivities</key>
