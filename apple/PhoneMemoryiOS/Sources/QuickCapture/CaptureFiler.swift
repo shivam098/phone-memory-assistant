@@ -182,7 +182,7 @@ final class CaptureFiler {
     /// correction made to its checkpoint in Notebook while it was spoken. `audio` is the capture's
     /// compressed audio, kept with the transcript as Keep audio says (spec: Spoken capture).
     func save(source: Source, record: CaptureRecord, language: CaptureLanguage, audio: Data? = nil) async -> CaptureFilingResult {
-        guard let workspace else { return .failed("Companion's vault couldn't be opened, so nothing was saved.") }
+        guard let workspace else { return .failed("Mera Saathi's vault couldn't be opened, so nothing was saved.") }
         // Its checkpoint can show in Notebook while it is spoken, and be forgotten there.
         guard !wasForgotten(source.id) else { return dropForgotten(source.id) }
         // Noted before the transcript is saved, so a saved thought is organized later (at the next launch
@@ -326,9 +326,9 @@ final class CaptureFiler {
     }
 
     /// Said when a saved capture couldn't be filed but its pending note is kept.
-    static let queuedMessage = "What you said is saved in Notebook and will be organized again the next time Companion opens."
+    static let queuedMessage = "What you said is saved in Notebook and will be organized again the next time Mera Saathi opens."
     /// Said when a saved capture couldn't be filed and its pending note couldn't be written either.
-    static let notQueuedMessage = "What you said is saved in Notebook, but Companion couldn't note it for organizing later, so it won't be organized automatically."
+    static let notQueuedMessage = "What you said is saved in Notebook, but Mera Saathi couldn't note it for organizing later, so it won't be organized automatically."
 
     /// Why a capture couldn't be filed although its transcript is saved; it is organized again later
     /// only if its pending note was kept (`intentKept`).

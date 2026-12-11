@@ -115,7 +115,7 @@ public final class OrganizerStore: ObservableObject {
                 return
             }
             guard decoded.schemaVersion <= OrganizerDocument.currentSchemaVersion else {
-                becomeUnreadable("The organized items file was written by a newer version of Companion.")
+                becomeUnreadable("The organized items file was written by a newer version of Mera Saathi.")
                 return
             }
             keyData = key

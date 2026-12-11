@@ -33,14 +33,16 @@ Start here for coding agents and new contributors on any machine.
     sleep/lock/route pause, `IOKit.ps` charging/thermal monitor, in-memory
     decrypting playback, and sandbox entitlements), and `apple/PhoneMemoryiOS`
     (iOS app with an `AVAudioSession` recording only while active: `.record`
-    for the Recorder, a mixable `.playAndRecord` for Speak so intents can start
-    it from the background; lock-screen
+    for the Recorder, a mixable `.playAndRecord` that ducks other audio for
+    Speak so intents can start it from the background; lock-screen
     Pause/Stop/Bookmark controls, call/route pause without auto-resume,
     `BGProcessingTask` external-power queue, and Class A/B/C protection).
   - Speak to organize (iOS first tab; [spec](docs/product-spec.md#speak-to-organize)):
-    - the iPhone app is installed as **Companion** (App Store record "Your
-      Personal Companion") with the Folio Wren icon (Any, Dark and Tinted
-      images in `apple/PhoneMemoryiOS/Resources/Assets.xcassets/AppIcon.appiconset`);
+    - the iPhone app is installed as **Mera Saathi**, also its App Store name
+      ("Companion" was rejected as taken, ITMS-90129, and now names only the
+      Recorder mode and its Notebook section), with the Folio Wren icon (Any,
+      Dark and Tinted images in
+      `apple/PhoneMemoryiOS/Resources/Assets.xcassets/AppIcon.appiconset`);
       bundle IDs, targets, the App Group and the Mac app keep their Phone
       Memory names;
     - on-device speech, then the Apple Intelligence or rules organizer, files

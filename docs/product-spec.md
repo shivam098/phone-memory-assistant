@@ -23,9 +23,9 @@ the Action button, a control, a widget, Siri or the app captures a spoken
 thought. It is transcribed and organized on the iPhone into tasks, notes,
 Later items and reminders, and its audio is kept encrypted on the iPhone for
 playback as the user's Keep audio choice says. This absorbs the former AI
-Note Taker app's lists and tasks. The iPhone app is installed as **Companion**
-(App Store record "Your Personal Companion"); bundle identifiers, targets and
-the macOS app keep the Phone Memory names.
+Note Taker app's lists and tasks. The iPhone app is installed as **Mera Saathi**,
+also the name of its App Store record; bundle identifiers, targets and the
+macOS app keep the Phone Memory names.
 
 | Status | How to use this spec |
 | --- | --- |
@@ -394,7 +394,7 @@ thinking, they say it and it is organized for them. One explicit gesture starts
 listening. The words are transcribed on the device, and an on-device organizer
 files them as typed items in lists. This merges the former AI Note Taker (lists
 of tasks with notes, nested subtasks and due dates) into the iPhone app,
-installed as **Companion**; **Speak** is its first tab. The organizer core (`RulesOrganizer`,
+installed as **Mera Saathi**; **Speak** is its first tab. The organizer core (`RulesOrganizer`,
 `SpokenDateParser`, `OrganizerVerifier`, `OrganizerStore`) is in
 `apple/MemoryCore` with unit tests. The iOS app adds speech, Apple
 Intelligence, notifications and the access points.
@@ -656,16 +656,16 @@ and control, and `phonememory://capture?mode=later`.
   - **What shows:** the notification text is the reminder's title. iOS's Show
     Previews setting decides whether it appears on the Lock Screen.
   - **Permission:** iOS can ask only while the app is on screen. It asks right
-    after a reminder captured in the app, or the next time Companion opens
+    after a reminder captured in the app, or the next time Mera Saathi opens
     after one captured from the Lock Screen, a control or Siri; until then the
-    Live Activity says "Open Companion once to allow reminder alerts". When
+    Live Activity says "Open Mera Saathi once to allow reminder alerts". When
     notifications are off, the card says so.
   - **Time Sensitive.** The user asked for each reminder at its time, so its
     notification is Time Sensitive: iOS delivers it at once rather than in the
     scheduled summary, also during a Focus that allows Time Sensitive
     notifications (the default), and keeps it on the Lock Screen for an hour.
     No other notification is Time Sensitive. When Time Sensitive is off for
-    Companion (Settings › Apps › Companion › Notifications), iOS delivers
+    Mera Saathi (Settings › Apps › Mera Saathi › Notifications), iOS delivers
     reminders like other notifications. The app schedules them the same way
     either way, and Capture settings says which applies. Reminders still
     pending from an earlier build are replaced the next time the app
@@ -704,9 +704,9 @@ unlock or a notification.
 
 | Where | What |
 | --- | --- |
-| **Action button** | Settings › Action Button › **Controls** › **Capture thought** (or **Add to Later stack**); or › **Shortcut** › a Companion shortcut. Press to start; press again to stop. |
+| **Action button** | Settings › Action Button › **Controls** › **Capture thought** (or **Add to Later stack**); or › **Shortcut** › a Mera Saathi shortcut. Press to start; press again to stop. |
 | **Control Center and Lock Screen controls** | **Capture thought** and **Add to Later stack** (`ControlWidget`); while listening they read **Stop & organize**. |
-| **Siri, Spotlight and Shortcuts** | The App Shortcuts **Capture a thought**, **Add to my Later stack** and **Show my Later stack**, with phrases such as "Capture a thought in Companion", "Add this to my stack in Companion" and "What's in my Later stack in Companion" (the phrases use the app's name). They need no Siri entitlement. App Intent titles and descriptions never say "iPhone", which App Store Connect rejects (ITMS-90626). |
+| **Siri, Spotlight and Shortcuts** | The App Shortcuts **Capture a thought**, **Add to my Later stack** and **Show my Later stack**, with phrases such as "Capture a thought in Mera Saathi", "Add this to my stack in Mera Saathi" and "What's in my Later stack in Mera Saathi" (the phrases use the app's name). They need no Siri entitlement. App Intent titles and descriptions never say "iPhone", which App Store Connect rejects (ITMS-90626). |
 | **Home Screen widget** | Small: a capture button and the Later count. Medium: also **Add to Later** and the Later, open task and due-today counts. |
 | **Lock Screen widgets** | Circular, rectangular and inline. The circular and rectangular widgets open the app straight into listening; the inline widget opens the Later stack. Counts show once the app has read the organized items while unlocked. |
 | **Live Activity** | Lock Screen and Dynamic Island while capturing, with **Stop**. Afterwards it shows what was heard and where it went, for 60 seconds. |
@@ -717,12 +717,14 @@ unlock or a notification.
   (`.background`) and bring it forward only when iOS requires it, for example
   for the first microphone prompt; on iOS 18 they ask the user to open the app
   for that instead.
-- Speak's audio session (`.playAndRecord`, measurement mode) mixes with other
-  audio: iOS refuses to activate a session that would interrupt other audio
-  for an app that isn't on screen ("Session activation failed"), which is
+- Speak's audio session (`.playAndRecord`, measurement mode, `.mixWithOthers`
+  and `.duckOthers`) mixes with other audio and lowers it while listening; it
+  ends with `.notifyOthersOnDeactivation`, so that audio comes back. iOS
+  refuses to activate a session that would interrupt other audio for an app
+  that isn't on screen ("Session activation failed"), which is
   where these intents start. If activation still fails while the app is off
   screen, the capture doesn't fail: the intent brings the app forward on iOS 26
-  and starts again there ("iOS didn't let Companion start the microphone in
+  and starts again there ("iOS didn't let Mera Saathi start the microphone in
   the background."), or, on iOS 18, asks the user to open it and tap the
   microphone. The Live Activity it showed is ended, and no capture exists for
   a Stop to reach. The Recorder keeps its non-mixable `.record` session: it
@@ -732,7 +734,7 @@ unlock or a notification.
   Activity only from a `LiveActivityIntent`, and it ends an
   `AudioRecordingIntent` that records without a Live Activity. So the Live
   Activity starts before the microphone. If Live Activities are off for
-  Companion, these intents don't record; they say so and point to the
+  Mera Saathi, these intents don't record; they say so and point to the
   microphone in the app, which still works.
 - A Home Screen button or control binds its action when rendered: **Capture**
   and **Add to Later** only start; **Stop** only stops the identified capture.
@@ -810,7 +812,7 @@ is closed before unlock:
    The request continues with the usual reminder ownership checks; neither
    the filed result nor the next capture waits for its reply.
    This content on the Lock Screen is at the owner's request; turning
-   off Live Activities for Companion hides it.
+   off Live Activities for Mera Saathi hides it.
 7. **Filing at unlock.** At the next unlocked launch or foregrounding, the
    staged result is filed with the same item ids, so its reminders aren't
    scheduled twice. If unlock occurs while Stop still owns that capture, the
@@ -923,6 +925,8 @@ separately in the app-hosted filer tests. This is not a hardware lock test.
   the background (TestFlight build 2 failed there with "Session activation
   failed") and, if iOS still refuses, that the shortcut opens the app and
   listens;
+- that music or a podcast playing is lowered while Speak listens and returns
+  to its volume after Stop;
 - the real microphone and speech-recognition prompts, and a real microphone
   change (a wired or Bluetooth headset) during a capture;
 - playback of kept capture audio through the speaker and headphones, and with

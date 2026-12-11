@@ -1,7 +1,7 @@
 import SwiftUI
 import WidgetKit
 
-/// Companion's only extension: the capture controls, the Home Screen and Lock Screen widgets,
+/// Mera Saathi's only extension: the capture controls, the Home Screen and Lock Screen widgets,
 /// and the Live Activity shown while listening (spec: Access points).
 @main
 struct PhoneMemoryWidgetsBundle: WidgetBundle {

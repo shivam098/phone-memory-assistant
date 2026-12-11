@@ -3,7 +3,7 @@ import MemoryCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The rest of Companion: capture settings, access points, the recorder, digest and providers.
+/// The rest of Mera Saathi: capture settings, access points, the recorder, digest and providers.
 struct MoreView: View {
     @ObservedObject var services: AppServices
     @ObservedObject var workspace: MemoryWorkspaceModel
@@ -268,9 +268,9 @@ struct AccessHelpView: View {
             }
             Section {
                 step(1, "Open Settings › Action Button.")
-                step(2, "Swipe to Controls, tap Choose a Control, then pick Companion › Capture thought.")
+                step(2, "Swipe to Controls, tap Choose a Control, then pick Mera Saathi › Capture thought.")
                 step(3, "Press the Action button: listening starts with a haptic. Press it again to stop and organize.")
-                Text("Or choose Shortcut › Companion › Capture a thought / Add to my Later stack.")
+                Text("Or choose Shortcut › Mera Saathi › Capture a thought / Add to my Later stack.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: {
@@ -278,21 +278,21 @@ struct AccessHelpView: View {
             }
             Section {
                 step(1, "Lock Screen: touch and hold, tap Customize › Lock Screen, tap a control at the bottom, then add Capture thought.")
-                step(2, "Control Center: swipe down, tap +, Add a Control, then Companion.")
-                step(3, "Lock Screen widgets: under the clock, add Companion's capture or Later count widget.")
+                step(2, "Control Center: swipe down, tap +, Add a Control, then Mera Saathi.")
+                step(3, "Lock Screen widgets: under the clock, add Mera Saathi's capture or Later count widget.")
             } header: {
                 Label("Lock Screen and Control Center", systemImage: "lock.iphone")
             }
             Section {
-                step(1, "Touch and hold the Home Screen, tap Edit › Add Widget, then Companion.")
+                step(1, "Touch and hold the Home Screen, tap Edit › Add Widget, then Mera Saathi.")
                 step(2, "The widget has a capture button and your Later count.")
             } header: {
                 Label("Home Screen", systemImage: "apps.iphone")
             }
             Section {
-                Text("“Capture a thought in Companion”")
-                Text("“Add to my Later stack in Companion”")
-                Text("“Show my Later stack in Companion”")
+                Text("“Capture a thought in Mera Saathi”")
+                Text("“Add to my Later stack in Mera Saathi”")
+                Text("“Show my Later stack in Mera Saathi”")
                 ShortcutsLink()
                     .shortcutsLinkStyle(.automaticOutline)
                     .frame(maxWidth: .infinity)

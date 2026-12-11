@@ -18,7 +18,7 @@ Cards, Daily Digests, 1-day/7-day time-window Q&A with verified `EvidenceSpan`
 citations, and pluggable `LocalProvider` + BYOK `CloudProvider` (`Offline Only`,
 egress badges, zero silent fallback), verified in unit tests against shared
 `spec/fixtures/` JSON vectors. Speech and text model weights are imported
-separately. The iPhone app, installed as **Companion**, opens on
+separately. The iPhone app, installed as **Mera Saathi**, opens on
 **[Speak to organize](#try-speak-to-organize-iphone)**, which turns a spoken
 thought into tasks, notes, Later items and reminders on the iPhone and keeps
 its audio, encrypted on the device, for playback. It has an Action button and
@@ -182,7 +182,7 @@ retry or an explicit switch to rules. No new audio or text is sent. See
 
 Say what you're thinking; the iPhone organizes it
 ([spec](docs/product-spec.md#speak-to-organize)). On the iPhone the app is
-installed as **Companion** (its App Store record is "Your Personal Companion").
+installed as **Mera Saathi**, the name of its App Store record too.
 Speech and organizing run on the device, and every result shows which
 organizer filed it plus `Offline`. Each capture's audio is kept, compressed and
 encrypted on the iPhone, so you can play it back when the transcript missed
@@ -221,22 +221,23 @@ never uploaded.
    - **Lock Screen or Control Center:** add the **Capture thought** control.
    - **Widgets:** **Capture a thought** for the Home Screen and the Lock
      Screen.
-   - **Siri, Spotlight or Shortcuts:** "Capture a thought in Companion", "Add
-     this to my stack in Companion", "What's in my Later stack in Companion".
+   - **Siri, Spotlight or Shortcuts:** "Capture a thought in Mera Saathi", "Add
+     this to my stack in Mera Saathi", "What's in my Later stack in Mera Saathi".
 
-   The Action button, controls and Siri listen only while Companion's Live
-   Activity shows, so keep Live Activities on for it (Settings › Companion).
+   The Action button, controls and Siri listen only while Mera Saathi's Live
+   Activity shows, so keep Live Activities on for it (Settings › Mera Saathi).
    With them off, tap the microphone in the app instead. Speak's audio
-   session mixes with other audio, which iOS requires before it lets an app
-   that isn't on screen start the microphone. If iOS still refuses, the
-   shortcut or control opens Companion and starts listening there instead
-   of failing (on iOS 18 it asks you to open the app and tap the microphone).
+   session mixes with other audio (lowering it while you speak), which iOS
+   requires before it lets an app that isn't on screen start the microphone.
+   If iOS still refuses, the shortcut or control opens Mera Saathi and starts
+   listening there instead of failing (on iOS 18 it asks you to open the app
+   and tap the microphone).
    A widget, control or Live Activity showing **Stop** can stop only the
    capture it showed. If that capture ended or the app relaunched, pressing
    the old Stop won't start listening or stop a newer thought. Running a
    capture shortcut (including from the Action button) still toggles.
    Once your items are saved, a slow reminder service won't hold up the next
-   capture. If iOS hasn't replied within three seconds, Companion confirms
+   capture. If iOS hasn't replied within three seconds, Mera Saathi confirms
    the filing and says the alerts aren't confirmed yet.
 5. **Locked iPhone.** A capture from the Action button or a Lock Screen control
    is organized at once, and the app requests its reminder alerts immediately.
@@ -268,7 +269,7 @@ Settings (the sliders button on Speak, or More › Capture settings):
 - **Haptics.**
 - **Reminder notifications:** whether they're on and Time Sensitive. Reminders
   are always scheduled as Time Sensitive; to have them arrive like other
-  notifications, turn off Settings › Apps › Companion › Notifications ›
+  notifications, turn off Settings › Apps › Mera Saathi › Notifications ›
   **Time Sensitive Notifications**.
 
 **Organized** holds the lists (create, rename, delete; tasks with subtasks),

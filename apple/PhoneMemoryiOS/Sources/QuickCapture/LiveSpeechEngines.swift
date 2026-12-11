@@ -18,9 +18,9 @@ enum LiveSpeechError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .microphoneDenied:
-            return "Companion can't use the microphone. Turn it on in Settings › Apps › Companion."
+            return "Mera Saathi can't use the microphone. Turn it on in Settings › Apps › Mera Saathi."
         case .speechRecognitionDenied:
-            return "Speech recognition is off for Companion. Turn it on in Settings › Apps › Companion."
+            return "Speech recognition is off for Mera Saathi. Turn it on in Settings › Apps › Mera Saathi."
         case .noOnDeviceEngine(let detail):
             return detail
         case .modelNotDownloaded(let language):
@@ -411,7 +411,7 @@ final class LegacyLiveTranscriber: LiveOnDeviceSpeechTranscriber, @unchecked Sen
         speechLog.info("SFSpeechRecognizer onDevice=\(recognizer?.supportsOnDeviceRecognition ?? false) available=\(recognizer?.isAvailable ?? false)")
         guard let recognizer, recognizer.supportsOnDeviceRecognition else {
             throw LiveSpeechError.noOnDeviceEngine(
-                "There's no on-device speech model for \(language.label) on this iPhone, and Companion never sends your voice to a server. \(LiveSpeechEngineFactory.addDictationLanguageAdvice(for: language))"
+                "There's no on-device speech model for \(language.label) on this iPhone, and Mera Saathi never sends your voice to a server. \(LiveSpeechEngineFactory.addDictationLanguageAdvice(for: language))"
             )
         }
         guard recognizer.isAvailable else {

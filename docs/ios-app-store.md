@@ -31,7 +31,7 @@ Time Sensitive notifications. An `EXPORT SUCCEEDED` message does not verify them
   `Assets.car` identifies an opaque 1024 × 1024 sRGB icon. It uses the paths
   and colors of the [Android launcher drawable](../app/src/main/res/drawable/ic_notebook.xml)
   with its existing green background extended to the edges. Build 3 replaces
-  it with the Companion icon described below.
+  it with the Folio Wren icon described below.
 - Each bundle has its own root `PrivacyInfo.xcprivacy`. For
   `NSPrivacyAccessedAPICategoryUserDefaults`, the app declares `CA92.1`
   ([private capture preferences](../apple/PhoneMemoryiOS/Sources/QuickCapture/CaptureSettings.swift))
@@ -135,13 +135,37 @@ generic-device build and the macOS compatibility build passed, and the built
 `Metadata.appintents` of the app and widget contain no "iPhone" (ITMS-90626).
 Evidence is under `../phone-memory-assistant-store-prep-artifacts/companion-build3/`.
 None of this shows the background start on a device; check it on the signed
-build.
+build. App Store Connect rejected build 3 with ITMS-90129 because the name
+**Companion** is already taken; build 4 renames the app.
+
+**Build 4: Mera Saathi (worktree based on `d4e0133`).** Version 1.0 (4);
+`CFBundleDisplayName` is **Mera Saathi** in the app and the widget extension,
+the App Store Connect name the owner reserved. Every string that named the
+app (views, widgets and controls, Live Activity, notifications, Now Playing,
+help and privacy copy) now says Mera Saathi; **Companion** remains only the
+Recorder mode and its Notebook section. Speak's session options are
+`[.mixWithOthers, .duckOthers, .allowBluetoothHFP, .defaultToSpeaker]`:
+still mixable for the background start, with other audio lowered while it
+listens and restored by `.notifyOthersOnDeactivation`. The app's Info.plist
+sets `ITSAppUsesNonExemptEncryption` to `NO` (see the export-compliance
+decision below). Xcode 27.2: **114** MemoryCore tests and **46** app-hosted tests
+passed, 0 failed, the app-hosted tests on a fresh iPhone 17 Pro Simulator
+(iOS 27.2); the installed-app `test01_CaptureFlowAndMainScreens` tour passed
+on it, with the microphone prompt reading "Allow “Mera Saathi” to access your
+microphone?" and the Home Screen label **Mera Saathi**. In the unsigned
+Release generic-device build, both bundles report display name Mera Saathi
+and version 4, and the app's `Metadata.appintents` (actions, SSU and decoded
+NLU phrases) names the app only through `applicationName`, resolved to Mera
+Saathi, with no "iPhone", "Companion" or "Phone Memory"; the widget's
+metadata has none of them either. The macOS compatibility build passed.
+Evidence is under `../phone-memory-assistant-store-prep-artifacts/merasaathi-build4/`.
+The ducking, like the background start, needs a check on a device.
 
 ### Shortcuts and Spotlight on iPhone 17 Pro Simulator
 
 On a fresh, locally signed iOS 27.2 Simulator build, Shortcuts showed all
 three actions in **Library → Apps → Phone Memory** (the installed name before
-build 3; it is now **Companion**), not in the user's
+build 3; from build 4 it is **Mera Saathi**), not in the user's
 **All Shortcuts** folder. Tapping **Show Later stack** brought the app to the
 foreground and opened the Later stack editor. This test does not run the two
 microphone actions or test the physical Action button.
@@ -195,13 +219,17 @@ use a physical microphone or test the hardware Action button.
   linkage and tracking, including provider practices. Complete App Privacy
   accordingly; neither an offline default nor a user-supplied key establishes
   “Data Not Collected.”
-- Complete the export-compliance determination for HTTPS and Apple's CryptoKit
-  AES-GCM/P-256/HKDF vault encryption in the intended territories. No
-  `ITSAppUsesNonExemptEncryption` answer has been assumed.
-- The owner reports an existing private Store record, **Your Personal
-  Companion**. From build 3 the installed name (`CFBundleDisplayName` of the
-  app and its widget extension) is **Companion**; bundle identifiers, targets,
-  the App Group and the macOS app keep their Phone Memory names. Confirm SKU,
+- Export compliance: the app uses only encryption built into Apple's
+  operating system (HTTPS through URLSession and CryptoKit AES-GCM/P-256/HKDF
+  for the vault; no third-party cryptography), and the owner answered "None
+  of the algorithms mentioned above". From build 4 the app's Info.plist sets
+  `ITSAppUsesNonExemptEncryption` to `NO`, so App Store Connect doesn't ask
+  for each build. Revisit this if non-Apple cryptography is ever added.
+- The owner's App Store Connect record is named **Mera Saathi** (reserved for
+  the owner), and from build 4 so is the installed name (`CFBundleDisplayName`
+  of the app and its widget extension). Build 3's **Companion** was rejected
+  as already taken (ITMS-90129). Bundle identifiers, targets, the App Group
+  and the macOS app keep their Phone Memory names. Confirm SKU,
   version/build eligibility, agreements, seller/contact details, price and
   territories.
   Supply a working support URL, approved policy URL, description, keywords,

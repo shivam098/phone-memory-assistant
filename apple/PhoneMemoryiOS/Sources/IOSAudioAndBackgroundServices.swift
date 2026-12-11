@@ -475,7 +475,7 @@ public final class IOSAudioCaptureController: ObservableObject {
     private func updateLockScreenNowPlaying(mode: CaptureMode) {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: "\(mode.label) recording",
-            MPMediaItemPropertyArtist: "Companion",
+            MPMediaItemPropertyArtist: "Mera Saathi",
             MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(elapsedSeconds),
             MPNowPlayingInfoPropertyPlaybackRate: phase == .active ? 1.0 : 0.0
         ]

@@ -33,7 +33,7 @@ final class CaptureLiveActivityController {
         lastHeard = nil
         lastHeardUpdate = .distantPast
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            lastError = "Live Activities are off for Companion in Settings."
+            lastError = "Live Activities are off for Mera Saathi in Settings."
             return
         }
         let state = CaptureActivityAttributes.ContentState(phase: .listening, startedAt: startedAt)
@@ -50,7 +50,7 @@ final class CaptureLiveActivityController {
             lastError = nil
         } catch {
             activity = nil
-            lastError = "Companion couldn't show its Live Activity (\(error.localizedDescription))."
+            lastError = "Mera Saathi couldn't show its Live Activity (\(error.localizedDescription))."
         }
     }
 

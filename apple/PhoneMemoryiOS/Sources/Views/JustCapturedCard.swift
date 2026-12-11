@@ -41,7 +41,7 @@ struct JustCapturedCard: View {
                     .accessibilityIdentifier("organizedWhileLocked")
             } else if record.recoveredAfterInterruption {
                 Label(
-                    "Companion closed before you finished\(record.organizedAfterUnlock ? " (iPhone locked)" : ""). Organized from what it had heard; the last few seconds may be missing.",
+                    "Mera Saathi closed before you finished\(record.organizedAfterUnlock ? " (iPhone locked)" : ""). Organized from what it had heard; the last few seconds may be missing.",
                     systemImage: "arrow.clockwise.circle"
                 )
                 .font(.caption)

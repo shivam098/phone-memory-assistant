@@ -7,7 +7,7 @@ enum ReminderScheduleOutcome: Equatable {
     /// No reminder with a time still ahead.
     case none
     case scheduled(Int)
-    /// Notifications are off for Companion.
+    /// Notifications are off for Mera Saathi.
     case notAllowed
     /// iOS hasn't asked yet, and it can only ask while the app is on screen.
     case needsPermission
@@ -18,8 +18,8 @@ enum ReminderScheduleOutcome: Equatable {
     var note: String? {
         switch self {
         case .none, .scheduled: return nil
-        case .notAllowed: return "Notifications are off for Companion, so the reminder won't alert you."
-        case .needsPermission: return "Open Companion once to allow reminder alerts."
+        case .notAllowed: return "Notifications are off for Mera Saathi, so the reminder won't alert you."
+        case .needsPermission: return "Open Mera Saathi once to allow reminder alerts."
         case .unconfirmed: return "Reminder alerts aren't confirmed yet."
         }
     }
@@ -84,7 +84,7 @@ final class ReminderScheduler: ObservableObject {
         }
     }
     var onAuthorizationChange: @MainActor (UNAuthorizationStatus) -> Void = { _ in }
-    /// Companion's "Time Sensitive Notifications" switch in Settings, as of the last refresh. Shown in
+    /// Mera Saathi's "Time Sensitive Notifications" switch in Settings, as of the last refresh. Shown in
     /// Capture settings only; reminders are scheduled the same way whatever it says.
     @Published private(set) var timeSensitive: UNNotificationSetting = .notSupported
     /// Items whose notification must stay even though the organizer doesn't list them yet: reminders
@@ -183,7 +183,7 @@ final class ReminderScheduler: ObservableObject {
         content.body = reminder.title
         content.sound = .default
         content.threadIdentifier = "pm.reminders"
-        // Breaks through a Focus and the scheduled summary. When Time Sensitive is off for Companion in
+        // Breaks through a Focus and the scheduled summary. When Time Sensitive is off for Mera Saathi in
         // Settings, or the build lacks the entitlement, iOS delivers it as an ordinary notification, so
         // nothing here depends on that setting.
         content.interruptionLevel = .timeSensitive

@@ -128,7 +128,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
     ) async -> CaptureStartResult {
         guard phase == .idle else { return .alreadyRunning }
         guard filer.workspace != nil else {
-            return fail("Companion's vault couldn't be opened, so a capture can't be saved.")
+            return fail("Mera Saathi's vault couldn't be opened, so a capture can't be saved.")
         }
         if isRecorderBusy() {
             return fail("The recorder is running. Stop it in More › Recorder first.")
@@ -154,7 +154,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         case .undetermined:
             guard canPrompt else {
                 phase = .idle
-                return .needsForeground("Companion needs to ask for the microphone first.")
+                return .needsForeground("Mera Saathi needs to ask for the microphone first.")
             }
             askedForMicrophone = true
             guard await audio.requestRecordPermission() else {
@@ -173,7 +173,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         if askedForMicrophone || askedForSpeech {
             phase = .idle
             let answered = askedForMicrophone ? "Microphone allowed."
-                : speechAllowed ? "Speech recognition allowed." : "Speech recognition is off for Companion."
+                : speechAllowed ? "Speech recognition allowed." : "Speech recognition is off for Mera Saathi."
             banner = CaptureBanner(tone: .info, text: "\(answered) Tap the microphone again to start.")
             return .permissionGranted
         }
@@ -190,10 +190,10 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         // The Live Activity comes before any audio: iOS stops an audio-recording intent that records
         // without one (the iOS 26.5 Simulator terminates the app), so an intent records only with it.
         let now = Date()
-        liveActivity.start(mode: mode == .laterStack ? mode.label : "Companion", startedAt: now, captureID: captureSourceId)
+        liveActivity.start(mode: mode == .laterStack ? mode.label : "Mera Saathi", startedAt: now, captureID: captureSourceId)
         if requiresLiveActivity, !liveActivity.isRunning {
-            let why = liveActivity.lastError ?? "Companion couldn't show its Live Activity."
-            return fail("\(why) iOS needs the Live Activity to listen from the Action button, a control or Siri. Open Companion and tap the microphone instead.")
+            let why = liveActivity.lastError ?? "Mera Saathi couldn't show its Live Activity."
+            return fail("\(why) iOS needs the Live Activity to listen from the Action button, a control or Siri. Open Mera Saathi and tap the microphone instead.")
         }
 
         // Kept audio being played gives the session back first.
@@ -271,7 +271,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
         }
     }
 
-    /// Replaces the "Open Companion once to allow reminder alerts" banner once iOS has asked.
+    /// Replaces the "Open Mera Saathi once to allow reminder alerts" banner once iOS has asked.
     func reminderAlertsDecided(allowed: Bool) {
         guard banner?.text == ReminderScheduleOutcome.needsPermission.note else { return }
         banner = allowed ? nil : ReminderScheduleOutcome.notAllowed.note.map { CaptureBanner(tone: .warning, text: $0) }
@@ -578,7 +578,7 @@ final class QuickCaptureCoordinator: ObservableObject, IntentCapture {
     }
 
     /// Why an intent opens the app to listen: iOS refused the microphone while the app was off screen.
-    static let openToListen = "iOS didn't let Companion start the microphone in the background."
+    static let openToListen = "iOS didn't let Mera Saathi start the microphone in the background."
 
     // MARK: - Silence auto-stop and level
 
@@ -773,9 +773,9 @@ protocol CaptureAudioAccess {
     func deactivateSession()
 }
 
-/// The real permissions and session. The session mixes with other apps' audio: from the background,
-/// where the Action button, the controls, Siri and Shortcuts start a capture, iOS refuses to activate a
-/// session that would interrupt others ("Session activation failed").
+/// The real permissions and session. The session mixes with other apps' audio, ducked while listening:
+/// from the background, where the Action button, the controls, Siri and Shortcuts start a capture, iOS
+/// refuses to activate a session that would interrupt others ("Session activation failed").
 struct SystemCaptureAudioAccess: CaptureAudioAccess {
     var recordPermission: AVAudioApplication.recordPermission { AVAudioApplication.shared.recordPermission }
 
@@ -791,7 +791,7 @@ struct SystemCaptureAudioAccess: CaptureAudioAccess {
 
     func activateSession() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .measurement, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
+        try session.setCategory(.playAndRecord, mode: .measurement, options: [.mixWithOthers, .duckOthers, .allowBluetoothHFP, .defaultToSpeaker])
         try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         try session.setActive(true)
     }

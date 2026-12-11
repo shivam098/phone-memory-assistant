@@ -357,7 +357,7 @@ final class CaptureFilerTests: XCTestCase {
         let result = await app.filer.save(source: source, record: record, language: .englishIndia)
         guard case .filedWhileLocked(_, .needsPermission) = result else { return XCTFail("expected sealed, without alerts") }
         let shown = QuickCaptureCoordinator.presentation(of: result, heard: source.segments[0].text, store: app.store)
-        XCTAssertEqual(shown.outcome.note, "Moves into your lists when you unlock. Open Companion once to allow reminder alerts.")
+        XCTAssertEqual(shown.outcome.note, "Moves into your lists when you unlock. Open Mera Saathi once to allow reminder alerts.")
         XCTAssertTrue(h.center.added.isEmpty)
         XCTAssertEqual(h.center.authorizationRequests, 0)
     }

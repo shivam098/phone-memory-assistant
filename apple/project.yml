@@ -51,10 +51,11 @@ targets:
       path: PhoneMemoryiOS/Info.plist
       properties:
         CFBundleDevelopmentRegion: $(DEVELOPMENT_LANGUAGE)
-        CFBundleDisplayName: Companion
+        CFBundleDisplayName: Mera Saathi
         PhoneMemoryPrivacyPolicyURL: https://shivam098.github.io/phone-memory-assistant/privacy/
         CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "3"
+        CFBundleVersion: "4"
+        ITSAppUsesNonExemptEncryption: false
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIApplicationSceneManifest:
@@ -112,9 +113,9 @@ targets:
       path: PhoneMemoryWidgets/Info.plist
       properties:
         CFBundleDevelopmentRegion: $(DEVELOPMENT_LANGUAGE)
-        CFBundleDisplayName: Companion
+        CFBundleDisplayName: Mera Saathi
         CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "3"
+        CFBundleVersion: "4"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
