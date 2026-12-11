@@ -39,8 +39,10 @@ Start here for coding agents and new contributors on any machine.
     `BGProcessingTask` external-power queue, and Class A/B/C protection).
   - Speak to organize (iOS first tab; [spec](docs/product-spec.md#speak-to-organize)):
     - the iPhone app is installed as **Companion** (App Store record "Your
-      Personal Companion"); bundle IDs, targets, the App Group and the Mac app
-      keep their Phone Memory names;
+      Personal Companion") with the Folio Wren icon (Any, Dark and Tinted
+      images in `apple/PhoneMemoryiOS/Resources/Assets.xcassets/AppIcon.appiconset`);
+      bundle IDs, targets, the App Group and the Mac app keep their Phone
+      Memory names;
     - on-device speech, then the Apple Intelligence or rules organizer, files
       Tasks, Notes, Later items and Reminders into lists;
     - each capture's compressed audio is kept encrypted on the device for the

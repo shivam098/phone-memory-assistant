@@ -30,7 +30,8 @@ Time Sensitive notifications. An `EXPORT SUCCEEDED` message does not verify them
 - The app's processed Info.plist selects `AppIcon`. `assetutil --info` on its
   `Assets.car` identifies an opaque 1024 × 1024 sRGB icon. It uses the paths
   and colors of the [Android launcher drawable](../app/src/main/res/drawable/ic_notebook.xml)
-  with its existing green background extended to the edges.
+  with its existing green background extended to the edges. Build 3 replaces
+  it with the Companion icon described below.
 - Each bundle has its own root `PrivacyInfo.xcprivacy`. For
   `NSPrivacyAccessedAPICategoryUserDefaults`, the app declares `CA92.1`
   ([private capture preferences](../apple/PhoneMemoryiOS/Sources/QuickCapture/CaptureSettings.swift))
@@ -111,9 +112,15 @@ physical audio, hardware Data Protection, distribution signing or submission.
 
 **Build 3: Companion, kept capture audio and background start (worktree
 based on `efcccd9`).** Version 1.0 (3); `CFBundleDisplayName` is **Companion**
-in the app and the widget extension. TestFlight build 2 on an iPhone 17 Pro
-(iOS 27) failed "Capture a thought" from Shortcuts with "Couldn't start the
-microphone: Session activation failed": Speak activated a non-mixable `.record`
+in the app and the widget extension. The app icon is the owner-chosen "Folio
+Wren" (a plum wren on parchment): one 1024 × 1024 image for each appearance in
+`AppIcon.appiconset`. `assetutil --info` on the built `Assets.car` lists the
+`AppIcon` renditions `AppIcon-Any.png` (opaque sRGB), `AppIcon-Dark.png`
+(`UIAppearanceDark`, opaque sRGB) and `AppIcon-Tinted.png`
+(`ISAppearanceTintable`, opaque grayscale). No view or widget draws the icon.
+TestFlight build 2 on an iPhone 17 Pro (iOS 27) failed "Capture a thought"
+from Shortcuts with "Couldn't start the microphone: Session activation
+failed": Speak activated a non-mixable `.record`
 session, which iOS refuses to an app that isn't on screen. Speak now uses a
 mixable `.playAndRecord` session (`.mixWithOthers`, `.defaultToSpeaker`,
 `.allowBluetoothHFP`), still after its Live Activity, and an activation that
